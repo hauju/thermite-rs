@@ -1,6 +1,8 @@
 //! `/projects`: every project with the DSN an SDK is configured with, and the form that mints
 //! one.
 
+pub mod project_slug;
+
 use serde::Deserialize;
 use topcoat::{
     Result,

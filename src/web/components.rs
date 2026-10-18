@@ -1,4 +1,8 @@
 //! Small view pieces shared by several pages: the level icon and the inline charts.
+//!
+//! Charts are inline SVG: bars over a fixed bucket count, where a charting dependency would be
+//! more code than the shapes. A non-zero bucket always gets a visible sliver so "rare" never
+//! renders identically to "never".
 
 use topcoat::{
     Result,
@@ -7,6 +11,7 @@ use topcoat::{
 };
 
 use super::lucide;
+use crate::models::errors::StatBucket;
 
 /// The level of an issue or event, drawn as one icon.
 ///
@@ -59,14 +64,22 @@ pub async fn level_icon(level: &str) -> Result<impl View> {
 /// The fill is primary, not error: these bars chart *volume*, and severity red is reserved for
 /// the badges beside them. With the charts also red, every page was uniformly red and a genuine
 /// spike had nothing left to stand out with.
+///
+/// `unit` and `fill` exist because the same shape charts sessions as well as events, and a
+/// session bar announced as an error would be both wrong and alarming.
 #[component]
-pub async fn sparkline(counts: &[i64]) -> Result<impl View> {
+pub async fn sparkline(
+    counts: &[i64],
+    #[default] unit: Option<&str>,
+    #[default] fill: Option<&str>,
+) -> Result<impl View> {
+    let fill = fill.unwrap_or("fill-primary/70");
     let width = 88u32;
     let height = 24u32;
     let total: i64 = counts.iter().sum();
     let bars = sparkline_bars(counts, width as f64, height as f64);
     let view_box = format!("0 0 {width} {height}");
-    let label = format!("{total} events in the last 24 hours");
+    let label = format!("{total} {}", unit.unwrap_or("events in the last 24 hours"));
     Ok(view! {
         if counts.is_empty() {
             <div class="w-[88px] h-6"></div>
@@ -86,11 +99,7 @@ pub async fn sparkline(counts: &[i64]) -> Result<impl View> {
                         width=(format!("{:.2}", bar.width))
                         height=(format!("{:.2}", bar.height))
                         rx="0.5"
-                        class=(if bar.zero {
-                            "fill-base-content/15"
-                        } else {
-                            "fill-primary/70"
-                        })
+                        class=(if bar.zero { "fill-base-content/15" } else { fill })
                     ></rect>
                 }
             </svg>
@@ -139,9 +148,178 @@ fn sparkline_bars(counts: &[i64], width: f64, height: f64) -> Vec<Bar> {
         .collect()
 }
 
+/// The full-width rate chart at the top of a project, with a baseline, hover labels and a time
+/// axis. `resolution` is the stats API's bucket width (`1h` / `1d`) and picks the tick format;
+/// all times are UTC, like every other timestamp the dashboard shows.
+///
+/// `dropped` stacks an error-coloured segment on top of the stored count: events ingest turned
+/// away (over quota, unsupported, invalid).
+#[component]
+pub async fn rate_chart(series: &[StatBucket], resolution: &str) -> Result<impl View> {
+    let height = 96.0;
+    // The scale fits the stacked total, or a bucket with drops would overflow the chart.
+    let peak = series
+        .iter()
+        .map(|b| b.count + b.dropped)
+        .max()
+        .unwrap_or(0);
+    let slot = 100.0 / series.len().max(1) as f64;
+    let bar = slot * 0.72;
+    let hourly = resolution == "1h";
+    let scale = |value: i64| {
+        if value == 0 || peak == 0 {
+            0.0
+        } else {
+            (value as f64 / peak as f64 * (height - 8.0)).max(2.0)
+        }
+    };
+    let bars: Vec<_> = series
+        .iter()
+        .enumerate()
+        .map(|(index, b)| {
+            let stored = scale(b.count);
+            // Stacked above the stored bar, with the same minimum so a single dropped event in
+            // a tall window is still a visible sliver.
+            let dropped = scale(b.dropped);
+            let x = index as f64 * slot;
+            let when = if hourly {
+                format!("{} {}", tick_date(&b.bucket), tick_time(&b.bucket))
+            } else {
+                tick_date(&b.bucket)
+            };
+            (x, stored, dropped, b, when)
+        })
+        .collect();
+    // A handful of ticks, not one per bucket. The 7d window is hourly buckets too (168 of
+    // them), so past two days of hourly data the ticks fall on midnights and show dates —
+    // evenly stepped indices there would label arbitrary clock times on changing days.
+    let ticks: Vec<(usize, String)> = if hourly && series.len() > 48 {
+        series
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.bucket.get(11..16) == Some("00:00"))
+            .map(|(i, b)| (i, tick_date(&b.bucket)))
+            .collect()
+    } else {
+        let step = (series.len() / 6).max(1);
+        series
+            .iter()
+            .enumerate()
+            .step_by(step)
+            .map(|(i, b)| {
+                let label = if hourly {
+                    tick_time(&b.bucket)
+                } else {
+                    tick_date(&b.bucket)
+                };
+                (i, label)
+            })
+            .collect()
+    };
+    let view_box = format!("0 0 100 {height}");
+    Ok(view! {
+        if series.is_empty() {
+            <div class="h-[96px] flex items-center justify-center text-subtle text-sm">
+                "No data"
+            </div>
+        } else {
+            <div>
+                <div class="relative">
+                    <svg
+                        width="100%"
+                        height="96"
+                        viewBox=(view_box)
+                        preserveAspectRatio="none"
+                        role="img"
+                        aria-label="Events per bucket"
+                    >
+                        for (x, stored, dropped, b, when) in &bars {
+                            <rect
+                                x=(format!("{x:.3}"))
+                                y=(format!("{:.3}", height - stored))
+                                width=(format!("{bar:.3}"))
+                                height=(format!("{stored:.3}"))
+                                class="fill-primary/60 hover:fill-primary"
+                            >
+                                <title>(format!("{when}: {}", b.count))</title>
+                            </rect>
+                            if *dropped > 0.0 {
+                                <rect
+                                    x=(format!("{x:.3}"))
+                                    y=(format!("{:.3}", height - stored - dropped))
+                                    width=(format!("{bar:.3}"))
+                                    height=(format!("{dropped:.3}"))
+                                    class="fill-error/70 hover:fill-error"
+                                >
+                                    <title>(format!("{when}: {} dropped", b.dropped))</title>
+                                </rect>
+                            }
+                        }
+                    </svg>
+                    // Baseline, so an all-zero chart still reads as a chart rather than blank
+                    // space.
+                    <div class="absolute inset-x-0 bottom-0 border-b border-base-300"></div>
+                    // The scale's upper bound. The bars are drawn against `peak`, so without it
+                    // a tall bar and a short one are indistinguishable between two windows.
+                    if peak > 0 {
+                        <span
+                            class="absolute top-0 right-0 rounded bg-base-100/85 px-1 text-xs text-muted tabular-nums pointer-events-none"
+                        >
+                            (format!("peak {peak}"))
+                        </span>
+                    }
+                </div>
+                <div class="relative h-4 mt-1">
+                    for (index, text) in ticks {
+                        <span
+                            class="absolute -translate-x-1/2 text-xs text-subtle tabular-nums whitespace-nowrap"
+                            style=(format!("left: {:.3}%", (index as f64 + 0.5) * slot))
+                        >
+                            (text)
+                        </span>
+                    }
+                </div>
+            </div>
+        }
+    })
+}
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `2026-08-25T14:00:00+00:00` → `14:00`. Byte slicing, not parsing: RFC 3339 is fixed-position
+/// ASCII.
+fn tick_time(rfc3339: &str) -> String {
+    rfc3339.get(11..16).unwrap_or(rfc3339).to_string()
+}
+
+/// `2026-08-05T14:00:00+00:00` → `5 Aug`.
+fn tick_date(rfc3339: &str) -> String {
+    let month = rfc3339
+        .get(5..7)
+        .and_then(|m| m.parse::<usize>().ok())
+        .and_then(|m| MONTHS.get(m.wrapping_sub(1)));
+    let day = rfc3339.get(8..10).map(|d| d.trim_start_matches('0'));
+    match (day, month) {
+        (Some(day), Some(month)) => format!("{day} {month}"),
+        _ => rfc3339.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::sparkline_bars;
+    use super::{sparkline_bars, tick_date, tick_time};
+
+    #[test]
+    fn ticks_slice_rfc3339_without_parsing() {
+        assert_eq!(tick_time("2026-08-25T14:00:00+00:00"), "14:00");
+        assert_eq!(tick_date("2026-08-05T14:00:00+00:00"), "5 Aug");
+        assert_eq!(tick_date("2026-12-31T00:00:00+00:00"), "31 Dec");
+        // Garbage stays visible rather than panicking or vanishing.
+        assert_eq!(tick_time("nonsense"), "nonsense");
+        assert_eq!(tick_date("nonsense"), "nonsense");
+    }
 
     /// "Rare" must never render identically to "never": a non-zero bucket beside a spike still
     /// gets a visible sliver, and a zero bucket a baseline tick.
