@@ -3768,8 +3768,8 @@ dependencies = [
 
 [[package]]
 name = "oxidt-agent-setup"
-version = "0.1.0"
-source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-agent-setup-v0.1.0#e4a9ef69ba56d512af9528d22da436e255fc643c"
+version = "0.2.0"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-agent-setup-v0.2.0#8a5dee28014b351d02af4df0fa37c68070cb4e3e"
 dependencies = [
  "chrono",
  "schemars",

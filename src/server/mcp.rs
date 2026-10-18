@@ -145,6 +145,8 @@ fn setup_of(base_url: &str, project: admin::CreatedProject, created: bool) -> Se
                 code: "let options = thermite_sdk::Options::new(std::env::var(\"SENTRY_DSN\")?);\n// Held for the life of `main`: dropping it flushes the queue.\nlet _guard = thermite_sdk::init(options)?;".into(),
             },
         ],
+        // Thermite speaks the Sentry protocol, so an existing Sentry SDK only needs the DSN.
+        compatible_with: vec!["sentry".into()],
         human_steps: vec![],
         verify_with: "verify_setup".into(),
     }
