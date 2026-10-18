@@ -21,7 +21,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           # rust-toolchain.toml pins the channel; this just ensures components are present.
-          toolchain: 1.97.1
+          toolchain: 1.98.1
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -39,6 +39,15 @@ jobs:
 
       - name: cargo fmt
         run: cargo fmt --all --check
+
+      # Formats inside `view!` too, which rustfmt leaves alone.
+      - name: Install topcoat-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: topcoat-cli@0.10.0
+
+      - name: topcoat fmt
+        run: topcoat fmt --check --rustfmt src
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -74,7 +83,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.98.1
 
       - uses: Swatinem/rust-cache@v2
 
@@ -94,13 +103,11 @@ jobs:
       - name: cargo test (workspace crates)
         run: cargo test --workspace --exclude thermite
 
-      # The app crate is excluded above because a bare --workspace build resolves
-      # it with its default (wasm client) feature, which can't run as a test
-      # binary. Its suite is mostly database-backed: `#[sqlx::test]` gives each
-      # case its own freshly migrated database on the service below, so cases
-      # stay isolated and can run in parallel.
-      - name: cargo test (app crate, server feature)
-        run: cargo test -p thermite --no-default-features --features server
+      # The app crate's suite is mostly database-backed: `#[sqlx::test]` gives each case its
+      # own freshly migrated database on the service above, so cases stay isolated and can run
+      # in parallel.
+      - name: cargo test (app crate)
+        run: cargo test -p thermite
 
   # Every other job builds for the host, and none of them can catch this one's breakage:
   # `uuid` refuses to compile at all under wasm32-unknown-unknown without `uuid/js`, and the
@@ -116,15 +123,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.98.1
           targets: wasm32-unknown-unknown
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
 
-      # Only the SDK: the app crate's own wasm build is covered by `dx bundle` in the deploy
-      # workflow, and building it here would mean Bun, Tailwind and a full Dioxus client build for
-      # a check that is about one crate.
+      # Only the SDK: the app crate has no browser build — every page is server-rendered.
       - name: cargo clippy (wasm)
         run: |
           cargo clippy -p thermite-sdk \
@@ -182,7 +187,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: 1.97.1
+          toolchain: 1.98.1
 
       - uses: Swatinem/rust-cache@v2
 
@@ -208,4 +213,4 @@ jobs:
           done
 
       - name: Verify every query against the live schema
-        run: cargo check --no-default-features --features server
+        run: cargo check

@@ -3,28 +3,35 @@ clean:
 
 fmt:
     cargo fmt --all -- --check
+    topcoat fmt --check --rustfmt src
 
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
 
-# Mirrors the CI test jobs: the app crate needs the server feature selected
-# explicitly, since its default feature builds the wasm client.
+# Mirrors the CI test jobs.
 test:
     cargo test --workspace --exclude thermite
-    cargo test -p thermite --no-default-features --features server
+    cargo test -p thermite
 
 check: fmt clippy test
 
 # Regenerate the committed sqlx query metadata after changing SQL or migrations.
 # Needs a running database (`just init`).
 prepare:
-    cargo sqlx prepare -- --no-default-features --features server
+    cargo sqlx prepare
 
 init:
     docker compose up -d
 
-serve:
-    dx serve --addr 0.0.0.0
+# Builds, bundles the assets and restarts on change, on http://localhost:3000 (keep BASE_URL in
+# .env on that origin, or sign-in's origin check refuses it). Needs
+# `cargo install topcoat-cli --version 0.10.0 --locked`.
+serve: tw
+    topcoat dev --package thermite
+
+# Regenerate the Tailwind safelist for oxidt-auth's login page after moving its pin.
+safelist:
+    bun scripts/oxidt-auth-safelist.mjs
 
 tw:
     bunx @tailwindcss/cli -i tailwind.css -o ./assets/tailwind.css

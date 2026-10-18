@@ -1,13 +1,13 @@
 ---
 title: Development setup
-description: Run Thermite from source — Postgres, Mailpit, hot reload, and the full environment reference
+description: Run Thermite from source — Postgres, Mailpit, a rebuilding dev server, and the full environment reference
 sidebarTitle: Development setup
 ---
 
 ## Prerequisites
 
-- **Rust** (latest stable) — [rustup.rs](https://rustup.rs)
-- **Dioxus CLI** — `curl -sSL http://dioxus.dev/install.sh | sh`
+- **Rust** 1.98.1, pinned by `rust-toolchain.toml` — [rustup.rs](https://rustup.rs)
+- **Topcoat CLI** — `cargo install topcoat-cli --version 0.10.0 --locked`
 - **Bun** — [bun.sh](https://bun.sh), for Tailwind CSS
 - **Docker** — for PostgreSQL and Mailpit
 - **just** — `cargo install just`
@@ -33,8 +33,8 @@ pull the image instead: [Self-hosting](/docs/getting-started/self-hosting).
     to overwrite an existing `.env`.
 
     The defaults work as-is for local development. Set `THERMITE_ADMIN_EMAIL` and
-    `THERMITE_ADMIN_PASSWORD` and that is your sign-in — no identity provider to stand up. An
-    external one is optional; see [Authentication](/docs/guides/authentication).
+    `THERMITE_ADMIN_PASSWORD` and that is your sign-in — no identity provider to stand up. See
+    [Authentication](/docs/guides/authentication).
   </Step>
   <Step title="Start the infrastructure">
     ```bash
@@ -59,14 +59,14 @@ pull the image instead: [Self-hosting](/docs/getting-started/self-hosting).
     just serve
     ```
 
-    Thermite comes up on `http://localhost:8080`, hot-reloading on change and compiling Tailwind
-    as it goes.
+    Thermite comes up on `http://localhost:3000`, rebuilding and restarting on change. Keep
+    `BASE_URL` in `.env` on that address: sign-in checks request origins against it.
   </Step>
 </Steps>
 
 ## Signing in
 
-Thermite signs people in itself by default. Set the operator credential and there is nothing
+Thermite signs people in itself — there is no identity provider to run. Set the operator credential and there is nothing
 else to run:
 
 ```bash
@@ -78,11 +78,6 @@ The password is hashed once at boot and never stored — the value in the enviro
 copy. Your user row is created on the first successful sign-in, and once you are in you can
 enroll a passkey and stop typing it. With SMTP configured, the login page also offers an emailed
 code, which is a way in on its own, so an instance may set SMTP and no admin credential.
-
-Setting `FERRISKEY_URL` switches authentication to [FerrisKey](https://ferriskey.dev) OIDC
-instead, for a deployment that already runs an identity provider — see
-[Authentication](/docs/guides/authentication). That variable is the whole switch; there is no
-mode to set.
 
 <Warning>
 An instance with none of these refuses to boot, naming what to set. A server nobody can log into
@@ -105,20 +100,14 @@ beyond the SDK you would have used anyway — see the [SDKs guide](/docs/guides/
 
 | Command | Description |
 | --- | --- |
-| `just serve` | Development server with hot reload |
+| `just serve` | Development server (`topcoat dev`) that rebuilds on change |
 | `just init` | Start Postgres and Mailpit |
-| `just check` | Everything CI runs: `fmt`, `clippy`, `test` |
-| `just test` | Workspace tests, plus the app crate under its `server` feature |
+| `just check` | Everything CI runs: `fmt` (including `topcoat fmt`), `clippy`, `test` |
+| `just test` | Workspace tests, plus the app crate's database-backed suite |
 | `just clippy` | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `just prepare` | Regenerate the committed sqlx query metadata |
 | `just tw` | Build Tailwind CSS manually |
 | `just icons` | Re-render the favicon and PWA icons from their SVG sources |
-
-<Warning>
-The app crate's default feature builds the wasm client, so plain `cargo test` does not test the
-server. Anything server-side needs `--no-default-features --features server`, which is what
-`just test` does for you.
-</Warning>
 
 ## Environment variables
 
@@ -140,16 +129,11 @@ server. Anything server-side needs `--no-default-features --features server`, wh
       unaffected either way.
   </Accordion>
   <Accordion title="Authentication">
-    - `THERMITE_ADMIN_EMAIL` / `THERMITE_ADMIN_PASSWORD` — the operator credential for local
-      sign-in. Set both or neither; the password is hashed at boot and never stored.
-    - `FERRISKEY_URL` — _(optional)_ FerrisKey base API URL. **Setting it is what selects
-      FerrisKey OIDC** instead of local sign-in; unset, Thermite signs people in itself.
-    - `FERRISKEY_ISSUER_URL` — _(optional)_ public OIDC issuer base URL, falls back to
-      `FERRISKEY_URL`
-    - `FERRISKEY_REALM` / `FERRISKEY_CLIENT_ID` / `FERRISKEY_CLIENT_SECRET` — required when
-      `FERRISKEY_URL` is set
+    - `THERMITE_ADMIN_EMAIL` / `THERMITE_ADMIN_PASSWORD` — the operator credential. Set both
+      or neither; the password is hashed at boot and never stored.
     - `THERMITE_ALLOWED_EMAILS` / `THERMITE_ALLOWED_EMAIL_DOMAINS` — who may self-register
-    - `DEV_LOGIN` — a local-only login shortcut. Compiled out of release builds entirely.
+    - `DEV_LOGIN` — enables `POST /auth/dev-login`, a local-only login shortcut. Compiled out of
+      release builds entirely.
     - `ENCRYPTION_KEY` — _(optional)_ 32-byte base64 key for AES-256-GCM
   </Accordion>
   <Accordion title="Email (SMTP)">
@@ -158,8 +142,7 @@ server. Anything server-side needs `--no-default-features --features server`, wh
       localhost/Mailpit and `tls` everywhere else.
 
     Optional. `SMTP_HOST` is the switch: with it unset, alerting delivers to webhooks only and
-    the login page offers no emailed code. FerrisKey mode requires it, because its own login
-    mails a verification code.
+    the login page offers no emailed code.
   </Accordion>
   <Accordion title="Ingest tuning">
     - `THERMITE_MAX_ENVELOPE_BYTES` — hard cap on a request body, before decompression

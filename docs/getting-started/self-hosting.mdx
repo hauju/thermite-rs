@@ -195,17 +195,7 @@ on the [development setup page](/docs/getting-started/installation#environment-v
 
     `SMTP_HOST` is the switch, and it buys two things: alert email, and a six-digit sign-in code
     as an alternative way in. The code is enough on its own, so an instance may configure SMTP
-    and no admin credential at all. With neither — and no FerrisKey — boot fails, naming what to
-    set.
-  </Accordion>
-  <Accordion title="FerrisKey OIDC instead of local sign-in">
-    Setting `FERRISKEY_URL` is the whole switch: Thermite then authenticates people against
-    [FerrisKey](https://ferriskey.dev) over OIDC instead of signing them in itself, and
-    `FERRISKEY_REALM`, `FERRISKEY_CLIENT_ID` and `FERRISKEY_CLIENT_SECRET` become required. That
-    mode also requires SMTP, because its own login mails a verification code.
-
-    For a deployment that already runs an identity provider — see
-    [Authentication](/docs/guides/authentication).
+    and no admin credential at all. With neither, boot fails, naming what to set.
   </Accordion>
   <Accordion title="The marketing site">
     `THERMITE_SITE=true` also serves thermite.rs's landing page, `/pricing` and the legal pages

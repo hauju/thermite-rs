@@ -22,30 +22,30 @@ look like something to optimise and are not.
 ```sh
 docker compose up -d          # PostgreSQL + Mailpit          (just init)
 just bootstrap                # .env with a fresh SESSION_SECRET
-dx serve                      # dashboard, docs, ingest, /api/v1, /mcp   (just serve)
+just serve                    # topcoat dev on http://localhost:3000: dashboard, docs, ingest, /api/v1, /mcp
 ```
 
-You need a Rust toolchain (the version in `rust-toolchain.toml`), the
-[Dioxus CLI](https://dioxuslabs.com/learn/0.7/getting_started), [Bun](https://bun.sh) and
-[just](https://github.com/casey/just). PostgreSQL comes from `compose.yaml` on host port 5433, so it
+You need a Rust toolchain (the version in `rust-toolchain.toml`), the Topcoat CLI
+(`cargo install topcoat-cli --version 0.10.0 --locked`), [Bun](https://bun.sh) and
+[just](https://github.com/casey/just). Keep `BASE_URL` in `.env` on `http://localhost:3000`:
+sign-in checks request origins against it. PostgreSQL comes from `compose.yaml` on host port 5433, so it
 will not collide with any other Postgres you have running.
 
 ## Before you open the pull request
 
 ```sh
-just check    # cargo fmt --check, clippy -D warnings, and both test suites
+just check    # cargo fmt and topcoat fmt --check, clippy -D warnings, and both test suites
 ```
 
 That mirrors what CI runs. CI additionally runs `cargo machete` for unused dependencies, `cargo
-audit` for vulnerable ones, a wasm build of the client, and a job that builds every query against a
+audit` for vulnerable ones, a wasm build of the SDK, and a job that builds every query against a
 real schema. If `just check` is green locally, the remaining jobs rarely surprise you.
 
 Two things that catch people out:
 
-- **The app crate needs its features named explicitly.** `cargo test -p thermite` builds the WASM
-  client by default, which has no tests and cannot reach a database. Use
-  `--no-default-features --features server`. `just test` does this for you.
-- **Tailwind has to be built before clippy** when `dx serve` is not running, or the stylesheet
+- **The app tests need a database.** Most of `cargo test -p thermite` is `#[sqlx::test]`, which
+  creates a database per case on the server `DATABASE_URL` points at (`just init`).
+- **Tailwind has to be built before clippy** when `just serve` is not running, or the stylesheet
   asset is missing:
   ```sh
   bun install --frozen-lockfile
@@ -62,7 +62,7 @@ applied migration — even a comment in it — fails the next boot. Add a new nu
 
 ### If you touched the UI
 
-Look at it. `dx serve` and open the page. Compile-clean is not the same as correct for anything with
+Look at it. `just serve` and open the page. Compile-clean is not the same as correct for anything with
 a layout.
 
 ## Style
