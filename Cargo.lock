@@ -3767,6 +3767,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxidt-agent-setup"
+version = "0.1.0"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-agent-setup-v0.1.0#e4a9ef69ba56d512af9528d22da436e255fc643c"
+dependencies = [
+ "chrono",
+ "schemars",
+ "serde",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5527,6 +5537,7 @@ dependencies = [
  "governor",
  "hex",
  "markdown",
+ "oxidt-agent-setup",
  "percent-encoding",
  "reqwest 0.12.28",
  "rmcp",

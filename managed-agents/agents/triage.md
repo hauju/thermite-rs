@@ -16,12 +16,14 @@ tools:
       enabled: true
       # MCP tools default to always_ask, which pauses the session until a client confirms each
       # call — and a scheduled run has no client. Every tool left enabled here is read-only or
-      # writes an analysis; the two that change state are disabled below.
+      # writes an analysis; the three that change state are disabled below.
       permission_policy:
         type: always_allow
     configs:
       # This agent diagnoses; it does not change what exists or what is considered fixed.
       - name: create_project
+        enabled: false
+      - name: setup_project
         enabled: false
       - name: set_issue_status
         enabled: false

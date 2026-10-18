@@ -154,6 +154,7 @@ pub async fn count(db: &PgPool, table: &str) -> i64 {
         "releases" => "select count(*) from releases",
         "session_counts" => "select count(*) from session_counts",
         "issue_analyses" => "select count(*) from issue_analyses",
+        "projects" => "select count(*) from projects",
         other => panic!("count() does not know the table {other:?}"),
     };
 

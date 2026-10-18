@@ -100,8 +100,8 @@ agent claims three items at a time under a 15-minute lease, reads each issue onc
 diagnosis with an honest confidence, and acknowledges the item. It reads human notes before
 machine findings, and it treats a missed cron monitor as a monitor finding rather than a code bug.
 
-Two tools are switched off on the agent rather than merely discouraged: `create_project` and
-`set_issue_status`. Resolving is a decision tied to a shipped release, and a diagnosing agent has
+Three tools are switched off on the agent rather than merely discouraged: `create_project`,
+`setup_project` and `set_issue_status`. Resolving is a decision tied to a shipped release, and a diagnosing agent has
 not shipped anything.
 
 <Tip>

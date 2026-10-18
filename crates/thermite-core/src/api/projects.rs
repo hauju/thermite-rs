@@ -1,5 +1,6 @@
 use axum::Json;
 use axum::extract::State;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 
@@ -125,6 +126,25 @@ pub async fn all(db: &PgPool, config: &Config) -> AppResult<Vec<ProjectSummary>>
         .collect();
 
     Ok(projects)
+}
+
+/// A project's first and last event times.
+pub type EventBounds = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// When a project first and last received an event, or `None` if it never has. Read from issues:
+/// every accepted event creates or touches one, and issues survive retention.
+pub async fn event_bounds(db: &PgPool, slug: &str) -> AppResult<EventBounds> {
+    let row: Option<EventBounds> = sqlx::query_as(
+        "select min(i.first_seen), max(i.last_seen)
+           from projects p left join issues i on i.project_id = p.id
+          where p.slug = $1
+          group by p.id",
+    )
+    .bind(slug)
+    .fetch_optional(db)
+    .await?;
+
+    row.ok_or(AppError::NotFound)
 }
 
 /// The slug of a project by id, so a detail view can link back to its list.

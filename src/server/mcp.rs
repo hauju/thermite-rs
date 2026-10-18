@@ -31,6 +31,7 @@ use rmcp::{tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use oxidt_agent_setup::{EnvVar, Resource, Setup, Snippet, Verification};
 use serde::Serialize;
 use thermite_core::api::{
     admin, analyses, fixes, issues, monitors, projects, releases, stats, triage,
@@ -105,6 +106,48 @@ fn present<T: Serialize>(result: AppResult<T>) -> Result<CallToolResult, McpErro
 
 fn internal<E: std::fmt::Display>(error: E) -> McpError {
     McpError::internal_error(error.to_string(), None)
+}
+
+/// The `setup_project` result: the DSN as `SENTRY_DSN`, which the Python and JavaScript SDKs read
+/// on their own, and init code per language following `docs/guides/sdks.mdx`.
+fn setup_of(base_url: &str, project: admin::CreatedProject, created: bool) -> Setup {
+    let dsn = &project.dsn;
+    Setup {
+        resource: Resource {
+            kind: "project".into(),
+            dashboard_url: format!("{base_url}/projects/{}", project.slug),
+            id: project.slug,
+            name: project.name,
+        },
+        created,
+        env: vec![EnvVar {
+            name: "SENTRY_DSN".into(),
+            value: dsn.clone(),
+            // Grants only sending events to this project, and browser bundles embed it anyway.
+            secret: false,
+        }],
+        install: vec![
+            Snippet {
+                target: "python".into(),
+                file_hint: Some("app entrypoint, before the framework starts; `pip install sentry-sdk`".into()),
+                code: "import sentry_sdk\n\nsentry_sdk.init(traces_sample_rate=0.0)  # reads SENTRY_DSN".into(),
+            },
+            Snippet {
+                target: "javascript".into(),
+                file_hint: Some("first import of the entrypoint (instrument.ts on Node); `bun add @sentry/browser` or `@sentry/node`".into()),
+                code: format!(
+                    "import * as Sentry from \"@sentry/browser\";\n\nSentry.init({{\n  dsn: \"{dsn}\",\n  tracesSampleRate: 0,\n}});"
+                ),
+            },
+            Snippet {
+                target: "rust".into(),
+                file_hint: Some("start of main; add the `thermite-sdk` crate".into()),
+                code: "let options = thermite_sdk::Options::new(std::env::var(\"SENTRY_DSN\")?);\n// Held for the life of `main`: dropping it flushes the queue.\nlet _guard = thermite_sdk::init(options)?;".into(),
+            },
+        ],
+        human_steps: vec![],
+        verify_with: "verify_setup".into(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +315,52 @@ impl McpTools {
                 },
             )
             .await,
+        )
+    }
+
+    #[tool(
+        description = "Set up error tracking for a codebase in one call: creates the project, or returns the existing one with the same slug, so it is safe to re-run. Returns the env var to write and the SDK init code per language. After adding it, trigger any error and call verify_setup until status is receiving."
+    )]
+    pub async fn setup_project(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<NewProject>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate(&parts).await?;
+
+        let config = &self.state.thermite.config;
+        let result = admin::setup_project(
+            self.db(),
+            config,
+            &admin::NewProject {
+                slug: input.slug,
+                name: input.name,
+            },
+        )
+        .await;
+        present(result.map(|(project, created)| setup_of(&config.base_url, project, created)))
+    }
+
+    #[tool(
+        description = "Has this project received its first event yet? `waiting` with a hint until it has, then `receiving` with the first and last event times."
+    )]
+    pub async fn verify_setup(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ProjectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate(&parts).await?;
+
+        present(
+            projects::event_bounds(self.db(), &input.project)
+                .await
+                .map(|(first, last)| {
+                    Verification::from_events(
+                        first,
+                        last,
+                        "Trigger any error in the app (e.g. a test panic or thrown exception) with the DSN configured.",
+                    )
+                }),
         )
     }
 

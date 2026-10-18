@@ -814,6 +814,41 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
     }
 }
 
+/// The agent setup loop: `setup_project` is safe to re-run, and
+/// `verify_setup` waits until the project's first event.
+#[sqlx::test]
+async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
+    let token = seed_key(&pool).await;
+    let base = serve(pool).await;
+    let session = mcp_handshake(&base, &token, "2025-06-18").await;
+
+    let call = |id: i64, name: &str, arguments: serde_json::Value| {
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        })
+    };
+    let setup = call(2, "setup_project", serde_json::json!({ "slug": "acme" }));
+
+    let (_, _, first) = mcp_call(&base, &token, Some(&session), setup.clone()).await;
+    let first = &first.expect("no payload")["result"]["structuredContent"];
+    assert_eq!(first["created"], true);
+    assert_eq!(first["resource"]["id"], "acme");
+    assert_eq!(first["env"][0]["name"], "SENTRY_DSN");
+    assert_eq!(first["verify_with"], "verify_setup");
+
+    let (_, _, again) = mcp_call(&base, &token, Some(&session), setup).await;
+    let again = &again.expect("no payload")["result"]["structuredContent"];
+    assert_eq!(again["created"], false);
+    assert_eq!(again["env"][0]["value"], first["env"][0]["value"]);
+
+    let verify = call(3, "verify_setup", serde_json::json!({ "project": "acme" }));
+    let (_, _, body) = mcp_call(&base, &token, Some(&session), verify).await;
+    let body = &body.expect("no payload")["result"]["structuredContent"];
+    assert_eq!(body["status"], "waiting");
+    assert!(body["hint"].is_string());
+}
+
 /// rmcp validates `Host` to block DNS rebinding. The allowlist is derived
 /// from `BASE_URL`, so a Host the deployment does not answer to is refused
 /// before the request reaches a tool.

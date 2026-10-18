@@ -96,6 +96,33 @@ pub async fn create_project(
     })
 }
 
+/// [`create_project`] for agent-driven setup: an existing slug returns that project instead of
+/// an error, so the agent can re-run setup safely. The bool is whether it was created.
+pub async fn setup_project(
+    db: &PgPool,
+    config: &Config,
+    body: &NewProject,
+) -> AppResult<(CreatedProject, bool)> {
+    let existing: Option<(i64, String, String)> =
+        sqlx::query_as("select id, name, public_key from projects where slug = $1")
+            .bind(body.slug.trim())
+            .fetch_optional(db)
+            .await?;
+
+    match existing {
+        Some((id, name, public_key)) => Ok((
+            CreatedProject {
+                dsn: config.dsn(&public_key, id),
+                id,
+                slug: body.slug.trim().to_string(),
+                name,
+            },
+            false,
+        )),
+        None => Ok((create_project(db, config, body).await?, true)),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ProjectUpdate {
     pub name: String,

@@ -955,3 +955,49 @@ async fn a_revoked_component_key_stops_authenticating(db: PgPool) {
     .await;
     assert_status(&response, StatusCode::NOT_FOUND);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn setup_project_is_idempotent(db: PgPool) {
+    use thermite_core::api::admin;
+
+    let body = admin::NewProject {
+        slug: "demo".into(),
+        name: Some("Demo".into()),
+    };
+    let (first, created) = admin::setup_project(&db, &config(), &body).await.unwrap();
+    assert!(created);
+
+    let (again, created) = admin::setup_project(&db, &config(), &body).await.unwrap();
+    assert!(!created);
+    assert_eq!(
+        (again.id, again.dsn, again.name),
+        (first.id, first.dsn, first.name)
+    );
+    assert_eq!(count(&db, "projects").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn event_bounds_wait_for_the_first_event(db: PgPool) {
+    use thermite_core::api::projects;
+
+    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    assert_eq!(
+        projects::event_bounds(&db, "demo").await.unwrap(),
+        (None, None)
+    );
+
+    ingest(
+        &db,
+        project_id,
+        error_event(
+            "11111111111111111111111111111111",
+            "ValueError",
+            "bad input",
+        ),
+    )
+    .await;
+    let (first, last) = projects::event_bounds(&db, "demo").await.unwrap();
+    assert!(first.is_some() && last.is_some());
+
+    assert!(projects::event_bounds(&db, "missing").await.is_err());
+}

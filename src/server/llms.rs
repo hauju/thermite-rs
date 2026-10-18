@@ -23,7 +23,7 @@ POST /mcp — Model Context Protocol over Streamable HTTP. Authenticate with
 `Authorization: Bearer <api key>` (create one under Settings -> API keys) or via the OAuth flow
 your MCP client starts automatically.
 
-Tools: list_projects, create_project, list_issues, get_issue, get_event, project_stats,
+Tools: list_projects, create_project, setup_project, verify_setup, list_issues, get_issue, get_event, project_stats,
 release_health, list_monitors, pending_triage, claim_triage, ack_triage, post_analysis,
 fix_record, set_issue_status.
 
@@ -46,7 +46,9 @@ The same operations under /api/v1 (e.g. GET /api/v1/projects, /api/v1/projects/{
 
 ## Sending errors
 
-Point any Sentry SDK at the DSN returned by create_project — no SDK changes needed. Send
+Setting up a codebase: setup_project returns the DSN (as SENTRY_DSN) and SDK init code per
+language, and is safe to re-run; then trigger an error and call verify_setup until it reports
+receiving. Point any Sentry SDK at that DSN — no SDK changes needed. Send
 `release` (ideally the git SHA) to enable regression detection, session tracking for release
 health, and cron check-ins to monitor scheduled jobs.
 ";
