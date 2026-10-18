@@ -8,7 +8,7 @@
 use axum::Router;
 use axum::routing::get;
 
-use crate::pages::docs::DOCS;
+use crate::web::docs::DOCS;
 
 const LLMS_TXT: &str = "\
 # Thermite

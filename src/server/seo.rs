@@ -1,7 +1,5 @@
-//! What a search engine is told: `robots.txt`, `sitemap.xml`, which pages are `noindex`, and
-//! the two patches the SSR shell needs on the way out — the `lang` attribute Dioxus leaves off
-//! `<html>`, and the analytics tag, which is configured at runtime and so cannot come from the
-//! client bundle.
+//! What a search engine is told: `robots.txt`, `sitemap.xml`, the docs as Markdown, and which
+//! pages are `noindex`.
 //!
 //! The split follows Google's own guidance: `robots.txt` only keeps crawlers off the machine
 //! endpoints, while the pages that must stay out of the index say so with `X-Robots-Tag`. A
@@ -11,15 +9,12 @@
 //! reason: it duplicates every marketing page, but its links must still unfurl.
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
-use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 
-use crate::components::meta::SITE_DESCRIPTION;
-use crate::pages::docs::DOCS;
+use crate::web::docs::DOCS;
+use crate::web::meta::SITE_DESCRIPTION;
 
 const TEXT: &str = "text/plain; charset=utf-8";
 const XML: &str = "application/xml; charset=utf-8";
@@ -38,7 +33,7 @@ const PUBLIC_PAGES: &[&str] = &[
 ];
 
 /// The application behind the login and the routes that sign a visitor in. What a crawler
-/// gets here is the empty shell or a redirect, neither of which belongs in a search result.
+/// gets here is a redirect to the login, which does not belong in a search result.
 const NOINDEX_PREFIXES: &[&str] = &[
     "/dashboard",
     "/projects",
@@ -164,84 +159,6 @@ fn text(content_type: &'static str, body: impl IntoResponse) -> Response {
         .into_response()
 }
 
-/// Patches the SSR shell on the way out, on `text/html` responses only: `lang="en"` onto the
-/// bare `<html>` tag Dioxus emits, and — when a website id is configured — the Umami tracker
-/// tag before `</head>`. Patching the page here beats carrying a copy of `dx`'s index template
-/// that drifts with every CLI release, and it is the only place the tracker tag can come from:
-/// the client bundle is built long before an operator sets `UMAMI_WEBSITE_ID`, and a head
-/// component that renders conditionally would shift the hydration entries under it.
-///
-/// Two things this leans on. It must sit inside the compression layer, where the body is still
-/// readable. And it buffers the whole body, which costs nothing while SSR streaming stays off
-/// (`StreamingMode::Disabled`, the default `dioxus::server::router` uses): the page is complete
-/// before its first byte is sent anyway. Enabling out-of-order streaming would need this to
-/// patch the first chunk and pass the rest through instead.
-pub async fn patch_shell(
-    State(umami_website_id): State<Option<String>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    let response = next.run(request).await;
-    let is_html = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/html"))
-        && !response.headers().contains_key(header::CONTENT_ENCODING);
-    if !is_html {
-        return response;
-    }
-
-    let (mut parts, body) = response.into_parts();
-    let bytes = match to_bytes(body, usize::MAX).await {
-        Ok(bytes) => bytes,
-        // A render that failed mid-body must not become a well-formed, cacheable empty page.
-        Err(_) => {
-            parts.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
-            parts.headers.remove(header::CONTENT_LENGTH);
-            return Response::from_parts(parts, Body::empty());
-        }
-    };
-    let Ok(html) = std::str::from_utf8(&bytes) else {
-        return Response::from_parts(parts, Body::from(bytes));
-    };
-    let mut patched = add_lang(html);
-    if let Some(id) = umami_website_id.as_deref()
-        && let Some(tagged) = add_umami_tag(patched.as_deref().unwrap_or(html), id)
-    {
-        patched = Some(tagged);
-    }
-    let Some(patched) = patched else {
-        return Response::from_parts(parts, Body::from(bytes));
-    };
-    // The length changed; hyper derives a fresh one from the new body.
-    parts.headers.remove(header::CONTENT_LENGTH);
-    Response::from_parts(parts, Body::from(patched))
-}
-
-/// The document with `lang="en"` on its `<html>` tag, or `None` when there is nothing to do.
-fn add_lang(html: &str) -> Option<String> {
-    let start = html.find("<html")?;
-    let end = start + html[start..].find('>')?;
-    if html[start..end].contains(" lang=") {
-        return None;
-    }
-    Some(html.replacen("<html", "<html lang=\"en\"", 1))
-}
-
-/// The document with the Umami tracker tag last in `<head>`, or `None` when there is no head
-/// to put it in. The id is validated where it is read (`config::umami_website_id`), so nothing
-/// here has to escape it.
-fn add_umami_tag(html: &str, website_id: &str) -> Option<String> {
-    let at = html.find("</head>")?;
-    let tag = format!(r#"<script defer src="/stats.js" data-website-id="{website_id}"></script>"#);
-    let mut out = String::with_capacity(html.len() + tag.len());
-    out.push_str(&html[..at]);
-    out.push_str(&tag);
-    out.push_str(&html[at..]);
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,34 +183,6 @@ mod tests {
         ] {
             assert!(!is_noindex_path(path), "{path}");
         }
-    }
-
-    #[test]
-    fn lang_is_added_once_and_only_where_missing() {
-        assert_eq!(
-            add_lang("<!DOCTYPE html><html><head></head></html>").as_deref(),
-            Some("<!DOCTYPE html><html lang=\"en\"><head></head></html>")
-        );
-        assert_eq!(add_lang("<html lang=\"de\"><head></head></html>"), None);
-        assert_eq!(add_lang("no document here"), None);
-    }
-
-    #[test]
-    fn the_tracker_tag_is_the_last_thing_in_the_head() {
-        let id = "af413d12-39d7-4060-bc8d-6856f5b74ae1";
-        assert_eq!(
-            add_umami_tag(
-                "<html><head><title>t</title></head><body></body></html>",
-                id
-            )
-            .as_deref(),
-            Some(concat!(
-                "<html><head><title>t</title>",
-                r#"<script defer src="/stats.js" data-website-id="af413d12-39d7-4060-bc8d-6856f5b74ae1"></script>"#,
-                "</head><body></body></html>"
-            ))
-        );
-        assert_eq!(add_umami_tag("no document here", id), None);
     }
 
     /// Without the marketing site those URLs are a 404, and a sitemap that lists them is a

@@ -11,17 +11,15 @@
 //!
 //! ```sh
 //! docker compose up -d
-//! cargo test -p dx-saas-template --no-default-features --features server
+//! cargo test -p thermite
 //! ```
 //!
 //! `DATABASE_URL` from `.env` points at it; without a server these tests fail
 //! rather than silently skip.
 
-use std::sync::Arc;
-
 use uuid::Uuid;
 
-use crate::server::config::{Config, FerrisKeyConfig, Secrets, SignInMode, SmtpConfig};
+use crate::server::config::{Config, Secrets, SmtpConfig};
 use crate::server::db::Database;
 use crate::server::state::AppState;
 
@@ -32,21 +30,12 @@ use crate::server::state::AppState;
 /// Constructing the struct directly keeps every case independent.
 ///
 /// The external endpoints are unreachable placeholders: nothing under test
-/// dials FerrisKey or SMTP, and a test that started to would fail loudly rather
+/// dials SMTP, and a test that started to would fail loudly rather
 /// than quietly reaching a real service.
 pub fn test_state(db: Database) -> AppState {
     let config = Config {
         db_url: "postgres://test".to_string(),
         base_url: "http://localhost:8099".to_string(),
-        // FerrisKey, like production: a test that wants local sign-in clears this and sets
-        // `sign_in` (see the local-login cases in router_tests).
-        sign_in: SignInMode::FerrisKey,
-        ferriskey: Some(FerrisKeyConfig {
-            url: "http://127.0.0.1:1".to_string(),
-            issuer_url: None,
-            realm: "test".to_string(),
-            client_id: "test-client".to_string(),
-        }),
         secure_cookies: false,
         trust_proxy_headers: false,
         smtp: Some(SmtpConfig {
@@ -75,22 +64,12 @@ pub fn test_state(db: Database) -> AppState {
     let secrets = Secrets {
         session_secret: vec![0u8; 64],
         encryption_key: None,
-        ferriskey_client_secret: None,
         smtp_user: secrecy::SecretString::from(String::new()),
         smtp_password: secrecy::SecretString::from(String::new()),
         admin_password_hash: None,
         // Cheap and unverifiable: the tests that exercise the password step hash a real one.
         dummy_password_hash: String::new(),
     };
-
-    let jwks = config.ferriskey.as_ref().map(|fk| {
-        Arc::new(auth::JwksCache::new(
-            &fk.url,
-            &fk.url,
-            &fk.realm,
-            &fk.client_id,
-        ))
-    });
 
     let thermite_config = thermite_core::Config::from_env(&config.base_url);
     let thermite = thermite_core::ThermiteState::new(db.pool.clone(), thermite_config.clone());
@@ -101,7 +80,6 @@ pub fn test_state(db: Database) -> AppState {
         db,
         config,
         secrets,
-        jwks,
         thermite,
         thermite_ingest,
     }

@@ -1,4 +1,3 @@
-use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
@@ -25,9 +24,8 @@ pub enum AppError {
 impl AppError {
     /// HTTP status this error should be reported as.
     ///
-    /// Defined once, and deliberately not behind `#[cfg(feature = "server")]`:
-    /// both the Axum response path and the server-function path need it, and
-    /// having two copies is how they drift.
+    /// Defined once: the Axum response path and the pages' error mapping both
+    /// need it, and having two copies is how they drift.
     pub fn status_code(&self) -> u16 {
         match self {
             AppError::NotFound => 404,
@@ -36,21 +34,6 @@ impl AppError {
             AppError::Conflict(_) => 409,
             AppError::Internal(_) => 500,
             AppError::LimitExceeded(_) => 429,
-        }
-    }
-}
-
-impl From<AppError> for ServerFnError {
-    fn from(err: AppError) -> Self {
-        // Built directly rather than via `ServerFnError::new`, which hardcodes
-        // 500. Without this every business-rule refusal — payment required, not
-        // found, unauthorized — reaches the client as a server fault: the client
-        // cannot tell "you need to upgrade" from "we broke", and the error is
-        // logged at ERROR level as if something were wrong with the server.
-        ServerFnError::ServerError {
-            message: err.to_string(),
-            code: err.status_code(),
-            details: None,
         }
     }
 }
@@ -102,8 +85,10 @@ impl From<uuid::Error> for AppError {
 mod tests {
     use super::*;
 
+    /// A business-rule refusal is not a server fault: without its own status the client cannot
+    /// tell "not found" from "we broke", and the error is logged as if something were wrong.
     #[test]
-    fn business_rule_refusals_keep_their_status_through_server_functions() {
+    fn business_rule_refusals_keep_their_status() {
         let cases = [
             (AppError::NotFound, 404),
             (AppError::Unauthorized, 401),
@@ -114,14 +99,7 @@ mod tests {
         ];
 
         for (err, expected) in cases {
-            let text = err.to_string();
-            match ServerFnError::from(err) {
-                ServerFnError::ServerError { code, message, .. } => {
-                    assert_eq!(code, expected, "wrong status for {message}");
-                    assert_eq!(message, text);
-                }
-                other => panic!("expected a ServerError, got {other:?}"),
-            }
+            assert_eq!(err.status_code(), expected, "wrong status for {err}");
         }
     }
 }

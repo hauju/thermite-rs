@@ -1,6 +1,5 @@
 [toolchain]
-# Pinned for reproducible builds — no MSRV requires this (dioxus needs only 1.83).
+# Pinned for reproducible builds. Topcoat 0.10 requires 1.98.
 # Bump deliberately, and keep .github/workflows/*.yml in step.
-# Note: `rustup target add` applies to the DEFAULT toolchain; cross-targets need
-# `--toolchain 1.97.1` or they silently install where the build won't see them.
-channel = "1.97.1"
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

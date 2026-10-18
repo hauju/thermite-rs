@@ -2,12 +2,13 @@
 // fetched static assets an offline fallback — without ever getting between the
 // app and the live network for navigations or server-function/API calls.
 //
-// Strategy: cache-first ONLY for same-origin static assets (Dioxus hashes their
-// filenames, so a cached copy is never stale). HTML documents and /api requests
-// are left to the network so auth state and server data are always fresh.
-// On localhost the worker stays fully inert so `dx serve` hot-reload is untouched.
+// Strategy: cache-first ONLY for Topcoat's bundled assets under /_topcoat/assets/,
+// whose filenames carry their content hash, so a cached copy is never stale.
+// Everything else — documents, the runtime's page reruns (plain GETs too), /api —
+// is left to the network so auth state and server data are always fresh.
+// On localhost the worker stays fully inert so `topcoat dev` reloads are untouched.
 
-const CACHE = 'saas-template-v1';
+const CACHE = 'thermite-v2';
 const DEV =
   self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
 
@@ -32,8 +33,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never intercept page navigations or server-function/API calls.
-  if (req.mode === 'navigate' || url.pathname.startsWith('/api')) return;
+  if (!url.pathname.startsWith('/_topcoat/assets/')) return;
 
   event.respondWith(
     (async () => {

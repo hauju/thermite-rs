@@ -1,9 +1,9 @@
 //! Progressive Web App endpoints — manifest, service worker, and app icons.
 //!
 //! All served at fixed root paths and compiled into the binary (like the docs).
-//! This sidesteps Dioxus asset hashing, which would otherwise (a) scope the
-//! service worker to `/assets/` instead of the whole origin, and (b) change the
-//! icon URLs baked into the static manifest on every build.
+//! This sidesteps Topcoat's asset hashing, which would otherwise (a) scope the
+//! service worker to `/_topcoat/assets/` instead of the whole origin, and (b)
+//! change the icon URLs baked into the static manifest on every build.
 
 use axum::Router;
 use axum::http::{HeaderName, header};

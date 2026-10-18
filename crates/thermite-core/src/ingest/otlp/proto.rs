@@ -218,8 +218,6 @@ impl AnyValueMessage {
 
 #[cfg(test)]
 mod tests {
-    use prost::Message as _;
-
     use super::*;
 
     /// Builds a `LogsData` the way a collector would, using the same message definitions in

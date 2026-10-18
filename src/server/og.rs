@@ -1,7 +1,7 @@
 //! `GET /og.png` — the share card (Open Graph / Twitter) for this instance.
 //!
 //! A fixed path rather than a hashed asset, like the PWA icons, so the tags can name it; the
-//! demo instance serves its own card here, which is what lets the tags (`components::meta`) stay
+//! demo instance serves its own card here, which is what lets the tags (`web::meta`) stay
 //! identical on every instance. The tags append `?v=<SHARE_IMAGE_VERSION>`, bumped on every
 //! redraw, so the file itself can be cached as immutable: the scrapers keep a card for weeks
 //! regardless of what this header says, and only a new URL reaches a link already shared.

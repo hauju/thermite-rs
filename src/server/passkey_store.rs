@@ -2,7 +2,7 @@
 //! authenticator's credential id.
 //!
 //! Thermite is the Relying Party here, so the key material is ours to keep. Nothing in this
-//! module verifies a ceremony — dx-auth's `webauthn` module does that and calls in for storage.
+//! module verifies a ceremony — oxidt-auth's `webauthn` module does that and calls in for storage.
 
 use sqlx::types::Json;
 use uuid::Uuid;

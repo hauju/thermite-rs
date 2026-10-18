@@ -5,7 +5,7 @@
 //! - **Ingest** authenticates with a DSN public key and must be reachable by anything on the
 //!   internet. It carries no session, no CSRF, and no API key.
 //! - **The read and triage API** is for operators and agents, so it is wrapped in the same
-//!   [`ApiAuth`] check the rest of the application uses — `oat_` keys or a FerrisKey JWT.
+//!   [`ApiAuth`] check the rest of the application uses — `oat_` keys.
 //!
 //! `thermite-core` supplies the read routes unauthenticated on purpose: it has no business
 //! knowing about sessions or OAuth, and inverting the dependency would drag all of that into it.
@@ -106,7 +106,7 @@ pub fn api_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(require_api_auth))
 }
 
-/// Rejects anything without a valid `oat_` API key or FerrisKey JWT.
+/// Rejects anything without a valid `oat_` API key.
 ///
 /// Checked once at the edge rather than per handler, so a new route cannot be added unprotected by
 /// forgetting an extractor.

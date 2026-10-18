@@ -22,9 +22,9 @@ use crate::server::state::AppState;
 
 /// Mount the application's routes and middleware onto `base`.
 ///
-/// `main` passes the Dioxus SSR router as `base`. Tests pass `Router::new()`,
-/// which exercises everything except server-side rendering — that needs a built
-/// client bundle on disk and is not what these tests are about.
+/// `main` passes the Topcoat pages as `base`. Tests pass `Router::new()` or a stand-in, which
+/// exercises everything except the pages themselves — those need the hashed asset bundle on
+/// disk next to the binary, and are not what these tests are about.
 pub async fn build(base: Router, app_state: AppState) -> Router {
     // PostgreSQL session store (reuses the application connection pool).
     let session_store = PostgresStore::new(app_state.db.pool.clone());
@@ -69,7 +69,7 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
     // OAuth consent page by a top-level cross-site navigation, and Strict
     // withholds the cookie on it — so a user who was already signed in got
     // the login form on every MCP connect. Cross-site POSTs carry no cookie
-    // under Lax either, and dx-auth's origin check covers those.
+    // under Lax either, and oxidt-auth's origin check covers those.
     let session_layer = SessionManagerLayer::new(session_store)
         .with_secure(app_state.config.secure_cookies)
         .with_same_site(tower_sessions::cookie::SameSite::Lax)
@@ -79,45 +79,28 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
                 .expect("Invalid session secret"),
         );
 
-    let ferriskey = app_state.config.ferriskey.clone();
     let auth_config = auth::AuthConfig {
         login_page_url: "/login".to_string(),
         default_post_login_url: "/dashboard".to_string(),
         dev_login_url: "/login".to_string(),
-        // Empty in local mode. The FerrisKey handlers are not mounted there, so nothing reads
-        // these; leaving them as `Default` keeps the one source of truth on `config.ferriskey`.
-        ferriskey_url: ferriskey
-            .as_ref()
-            .map(|f| f.url.clone())
-            .unwrap_or_default(),
-        ferriskey_issuer_url: ferriskey.as_ref().and_then(|f| f.issuer_url.clone()),
-        ferriskey_realm: ferriskey
-            .as_ref()
-            .map(|f| f.realm.clone())
-            .unwrap_or_default(),
-        ferriskey_client_id: ferriskey
-            .as_ref()
-            .map(|f| f.client_id.clone())
-            .unwrap_or_default(),
-        ferriskey_client_secret: app_state.secrets.ferriskey_client_secret.clone(),
         base_url: app_state.config.base_url.clone(),
         trust_proxy_headers: app_state.config.trust_proxy_headers,
         allowed_registration_emails: app_state.config.allowed_registration_emails.clone(),
         allowed_registration_domains: app_state.config.allowed_registration_domains.clone(),
-        // The server-side code exchange, not the browser-redirect SSO mode: that needs a public
-        // FerrisKey client and a same-site identity provider, and thermite.rs is neither.
-        sso_enabled: false,
         // Closed after the first account unless the allowlists say otherwise; the waitlist is
         // how a stranger gets in (see `waitlist.rs`).
         open_registration: false,
         // Offer the password step exactly when there is a password to check — the admin
-        // credential. dx-auth treats a verified one as authorization by itself.
+        // credential. oxidt-auth treats a verified one as authorization by itself.
         password_login: app_state.secrets.admin_password_hash.is_some(),
-        // The version every existing account accepted under dx-auth 0.4, which hard-coded it.
+        // The version every existing account accepted under the auth crate's 0.4, which
+        // hard-coded it.
         // Bumping it re-prompts everyone on their next login. The terms are the hosted
         // service's, and the pages they link to exist only with the site on: a self-hosted
         // instance has no terms step at all.
         tos_version: app_state.config.site.then(|| "1.0".to_string()),
+        // The FerrisKey fields: thermite mounts the local router, which never reads them.
+        ..Default::default()
     };
 
     let user_store = Arc::new(AppAuthUserStore::new(app_state.clone()));
@@ -134,30 +117,14 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         auth::AUTH_REQUESTS_PER_MINUTE,
     )) as Arc<dyn auth::AuthRateLimitStore>);
 
-    // One router or the other, never both: they own the same `/auth/session/*` paths.
-    let auth_routes = match app_state.config.sign_in {
-        crate::server::config::SignInMode::FerrisKey => {
-            let auth_state = auth::AuthState {
-                user_store,
-                email_sender,
-                jwks_cache: app_state
-                    .jwks
-                    .clone()
-                    .expect("FerrisKey mode always builds a JWKS cache"),
-                rate_limit_store,
-                passkey_store,
-            };
-            auth::auth_router(auth_config, auth_state)
-        }
-        crate::server::config::SignInMode::Local => {
-            let mut auth_state = match email_sender {
-                Some(sender) => auth::AuthState::local(user_store, sender, passkey_store),
-                None => auth::AuthState::local_without_email(user_store, passkey_store),
-            };
-            auth_state.rate_limit_store = rate_limit_store;
-            auth::local_auth_router(auth_config, auth_state)
-        }
+    // Thermite is its own identity provider: the admin password, an emailed code when SMTP is
+    // configured, and passkeys enrolled after the first login.
+    let mut auth_state = match email_sender {
+        Some(sender) => auth::AuthState::local(user_store, sender, passkey_store),
+        None => auth::AuthState::local_without_email(user_store, passkey_store),
     };
+    auth_state.rate_limit_store = rate_limit_store;
+    let auth_routes = auth::local_auth_router(auth_config, auth_state);
 
     // HSTS is only safe over HTTPS, so gate it on the same flag as secure cookies.
     let hsts = app_state.config.secure_cookies;
@@ -167,8 +134,6 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         upstream: app_state.config.site_url.clone(),
     };
     let trust_proxy = app_state.config.trust_proxy_headers;
-    // Unset: no tracker tag is written into any page, whatever UMAMI_HOST says.
-    let umami_website_id = app_state.config.umami_website_id.clone();
     // Global per-IP backstop against abuse; sensitive sub-routers add stricter quotas, and the
     // ingest paths are exempted below in favour of their own limiter. High enough that a burst
     // of asset requests from an office NAT full of dashboard users never trips it.
@@ -215,12 +180,6 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         // GET /stats.js and POST /api/send: the self-hosted Umami tracker, proxied same-origin
         // so ad-block lists cannot silently drop it. Both 404 unless UMAMI_HOST is set.
         .merge(umami::proxy::routes())
-        // Innermost, inside the compression layer: it reads the HTML body, adding `lang` and
-        // the analytics tag (see src/server/seo).
-        .layer(axum::middleware::from_fn_with_state(
-            umami_website_id,
-            server::seo::patch_shell,
-        ))
         // The marketing pages, when this instance is not the marketing site (see `site_route`).
         .layer(axum::middleware::from_fn_with_state(
             site.clone(),
@@ -281,9 +240,8 @@ fn site_route(path: &str) -> Option<Blocked> {
     }
 }
 
-/// Answers the marketing paths before SSR runs, unless `THERMITE_SITE` is set. Doing it here
-/// rather than in the Dioxus tree means the landing page is never rendered and never flashes,
-/// and the client bundle — built long before an operator sets the variable — needs no say in it.
+/// Answers the marketing paths before any page renders, unless `THERMITE_SITE` is set, so the
+/// landing page is never rendered on an instance that is only the application.
 async fn marketing_site(
     axum::extract::State(site): axum::extract::State<SiteMode>,
     request: axum::extract::Request,
