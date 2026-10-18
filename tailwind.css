@@ -297,6 +297,9 @@ button.card:active,
 .hero-delay-3 {
     animation-delay: 0.22s;
 }
+.hero-delay-4 {
+    animation-delay: 0.3s;
+}
 
 /* ── Toasts ── */
 

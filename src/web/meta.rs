@@ -71,3 +71,116 @@ pub async fn page_meta(#[into] title: String, description: &str, path: &str) -> 
         <meta property="og:url" content=(&url)>
     })
 }
+
+/// Structured data for the pages a search engine may show a rich result for. Script bodies are
+/// written verbatim, so `</` is escaped the way JSON allows and no value can close the tag.
+#[component]
+pub async fn json_ld(data: serde_json::Value) -> Result<impl View> {
+    let json = data.to_string().replace("</", "<\\/");
+    Ok(view! {
+        <script type="application/ld+json">
+            (topcoat::view::Unescaped::new_unchecked(json))
+        </script>
+    })
+}
+
+/// The product as schema.org describes software. The `@id` is what tells a consumer that the
+/// landing and pricing pages describe one thing, not two products called Thermite.
+pub fn software_application(
+    path: &str,
+    description: &str,
+    offers: serde_json::Value,
+) -> serde_json::Value {
+    let origin = origin();
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "@id": format!("{origin}/#software"),
+        "name": "Thermite",
+        "url": format!("{origin}{path}"),
+        "description": description,
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux",
+        "image": format!("{origin}/og.png?v={SHARE_IMAGE_VERSION}"),
+        "offers": offers,
+        "author": {
+            "@type": "Person",
+            "name": "Hauke Jung",
+            "sameAs": [
+                "https://github.com/hauju",
+                "https://x.com/haukejung",
+                "https://www.linkedin.com/in/haukejung/",
+            ],
+        },
+    })
+}
+
+/// The questions on a page as schema.org describes an FAQ, so a search result can carry the
+/// answers rather than only the link. It takes the same array the cards are rendered from: two
+/// copies of the wording would drift, and structured data that disagrees with the page is worse
+/// than none.
+pub fn faq_page(entries: &[(&str, &str)]) -> serde_json::Value {
+    let questions: Vec<_> = entries
+        .iter()
+        .map(|(question, answer)| {
+            serde_json::json!({
+                "@type": "Question",
+                "name": question,
+                "acceptedAnswer": { "@type": "Answer", "text": answer },
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": questions,
+    })
+}
+
+/// The founder as schema.org describes a person, for the about page. The `sameAs` links are
+/// the ones `software_application` names as author, so the two resolve to one person.
+pub fn person(path: &str) -> serde_json::Value {
+    let origin = origin();
+    serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "Person",
+        "@id": format!("{origin}/#hauke-jung"),
+        "name": "Hauke Jung",
+        "jobTitle": "Founder",
+        "url": format!("{origin}{path}"),
+        "mainEntityOfPage": format!("{origin}{path}"),
+        "email": "mail@haukejung.de",
+        "description": "Full-stack developer in Germany, creator of Thermite, the Sentry-compatible error tracker that hands every issue to a coding agent.",
+        "knowsAbout": [
+            "Error tracking",
+            "Rust",
+            "Model Context Protocol",
+            "Full-stack web development",
+            "Self-hosted software",
+        ],
+        "worksFor": { "@type": "Organization", "name": "Thermite", "url": origin },
+        "sameAs": [
+            "https://github.com/hauju",
+            "https://x.com/haukejung",
+            "https://www.linkedin.com/in/haukejung/",
+        ],
+    })
+}
+
+/// A plan as an `Offer`. The price specification is what makes it monthly: a bare `price` reads
+/// as a one-off purchase.
+pub fn offer(name: &str, price: &str, volume: &str) -> serde_json::Value {
+    serde_json::json!({
+        "@type": "Offer",
+        "name": name,
+        "price": price,
+        "priceCurrency": "USD",
+        "description": volume,
+        "priceSpecification": {
+            "@type": "UnitPriceSpecification",
+            "price": price,
+            "priceCurrency": "USD",
+            "referenceQuantity": { "@type": "QuantitativeValue", "value": 1, "unitCode": "MON" },
+        },
+    })
+}

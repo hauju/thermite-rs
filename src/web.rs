@@ -2,17 +2,22 @@
 //! router, so handlers here see the same tower-sessions session as the auth, OAuth and MCP
 //! routes. The module tree is the URL tree: `web/projects.rs` serves `/projects`.
 
+mod about;
 mod components;
 mod ctx;
 mod dashboard;
 pub(crate) mod docs;
+mod home;
 mod issues;
 mod jump;
+mod legal;
 pub(crate) mod login;
 pub(crate) mod meta;
 mod playground;
+mod pricing;
 pub(crate) mod projects;
 mod settings;
+mod site;
 mod ui;
 
 use topcoat::{

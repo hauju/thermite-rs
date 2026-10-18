@@ -71,12 +71,6 @@ pub fn readable_by(reader: Reader, slug: &str) -> bool {
     allow_read(reader, slug).is_ok()
 }
 
-/// The demo project's slug, if one is configured — what the shell and the landing page need to
-/// know before anyone signs in, so this one needs no session.
-pub fn demo_project() -> Option<String> {
-    AppState::global().config.demo_project.clone()
-}
-
 /// Where "See the live demo" goes: a separate demo instance when one is configured, else this
 /// instance's public project, else nowhere.
 pub fn demo_link() -> Option<String> {
