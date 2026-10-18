@@ -23,6 +23,7 @@ pub const TAILWIND_CSS: Asset = asset!("assets/tailwind.css");
 const MAIN_CSS: Asset = asset!("assets/main.css");
 const THEME_JS: Asset = asset!("assets/js/theme.js");
 const SHELL_JS: Asset = asset!("assets/js/shell.js");
+const PALETTE_JS: Asset = asset!("assets/js/palette.js");
 const GEIST: Font = font! {
     "Geist",
     @font-face {
@@ -253,6 +254,14 @@ pub async fn app_shell(
 ) -> Result<impl View> {
     let user = user(cx).await.clone();
     let sign_in = sign_in_url(cx);
+    // The palette's list. A self-hosted instance has few projects, so they are rendered into the
+    // page rather than fetched when it opens.
+    let projects = match &user {
+        Some(user) => crate::errors_data::list_projects(user)
+            .await
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
     Ok(view! {
         document(
             title: title.clone(),
@@ -306,6 +315,17 @@ pub async fn app_shell(
                         <div class="p-4">brand()</div>
                         if let Some(user) = &user {
                             <nav class="flex-1 p-3 flex flex-col gap-0.5">
+                                <button
+                                    type="button"
+                                    data-palette-open=""
+                                    class="nav-link flex items-center text-sm font-medium text-base-content/70 w-full"
+                                >
+                                    <span class="shrink-0 opacity-80">
+                                        icon(data: lucide::SEARCH)
+                                    </span>
+                                    <span class="flex-1 text-left">"Jump to…"</span>
+                                    <kbd class="kbd kbd-xs">"⌘K"</kbd>
+                                </button>
                                 nav_item(
                                     href: "/dashboard",
                                     label: "Dashboard",
@@ -349,7 +369,89 @@ pub async fn app_shell(
                     </aside>
                 </div>
             </div>
+            if user.is_some() {
+                palette(projects: &projects)
+            }
         )
+    })
+}
+
+/// The ⌘K palette: a native `<dialog>`, which opens in the top layer — DaisyUI's drawer would
+/// otherwise trap a fixed overlay inside its transformed sidebar. Without a script it is still
+/// a GET form to `/jump`; `palette.js` opens it and filters as you type.
+#[component]
+async fn palette(projects: &[crate::models::errors::ProjectSummary]) -> Result<impl View> {
+    Ok(view! {
+        <dialog
+            id="palette"
+            class="modal modal-top sm:modal-middle"
+            data-max=(super::jump::MAX_RESULTS.to_string())
+        >
+            <form
+                method="get"
+                action="/jump"
+                class="modal-box p-0 max-w-lg overflow-hidden"
+            >
+                <label
+                    class="flex items-center gap-2 px-4 py-3 border-b border-base-300"
+                >
+                    <span class="opacity-50">icon(data: lucide::SEARCH)</span>
+                    <input
+                        name="q"
+                        class="grow bg-transparent outline-none text-sm"
+                        placeholder="Jump to a project, or an issue id like #42"
+                        autocomplete="off"
+                        aria-label="Jump to"
+                    >
+                    <kbd class="kbd kbd-xs">"esc"</kbd>
+                </label>
+                <ul class="menu p-2 w-full">
+                    <li>
+                        <a href="#" hidden=(true) data-palette-issue="">
+                            <span class="font-mono" data-palette-id=""></span>
+                            <span class="text-muted">"open this issue"</span>
+                        </a>
+                    </li>
+                    for project in projects {
+                        <li>
+                            <a
+                                href=(format!("/projects/{}", project.slug))
+                                data-palette-project=""
+                                data-name=(project.name.to_lowercase())
+                                data-slug=(project.slug.to_lowercase())
+                            >
+                                <span>(&project.name)</span>
+                                <span class="font-mono text-xs text-muted">
+                                    (&project.slug)
+                                </span>
+                            </a>
+                        </li>
+                    }
+                </ul>
+                <div
+                    class="px-4 pb-4 text-sm text-muted text-center"
+                    hidden=(true)
+                    data-palette-empty=""
+                >
+                    "No project matches. Type an issue id to open it directly."
+                </div>
+                <div
+                    class="flex gap-3 px-4 py-2 border-t border-base-300 text-xs text-subtle"
+                >
+                    <span>
+                        <kbd class="kbd kbd-xs">"↑"</kbd>
+                        " "
+                        <kbd class="kbd kbd-xs">"↓"</kbd>
+                        " move"
+                    </span>
+                    <span>
+                        <kbd class="kbd kbd-xs">"↵"</kbd>
+                        " open"
+                    </span>
+                </div>
+            </form>
+            <script src=(PALETTE_JS) defer=(true)></script>
+        </dialog>
     })
 }
 

@@ -5,6 +5,8 @@
 //! bulk bar is a POST form around the list. `assets/js/issues.js` adds keyboard triage and
 //! keeps the board current, and none of it is needed for the page to work.
 
+pub mod settings;
+
 use topcoat::{
     Result,
     asset::{Asset, asset},
