@@ -1,3 +1,6 @@
+// The issue page's view type nests deep enough to exceed the default trait-solver depth.
+#![recursion_limit = "256"]
+
 mod api_keys;
 mod errors_data;
 mod models;

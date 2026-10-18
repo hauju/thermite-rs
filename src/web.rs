@@ -6,6 +6,7 @@ mod components;
 mod ctx;
 mod dashboard;
 pub(crate) mod docs;
+mod issues;
 pub(crate) mod login;
 pub(crate) mod meta;
 pub(crate) mod projects;
