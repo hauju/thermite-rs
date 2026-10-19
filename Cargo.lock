@@ -199,6 +199,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "agent-setup"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1359d9ece4dd8daa61757bde4fc384a74593812e064fb6ff67aa73c1d512a68f"
+dependencies = [
+ "chrono",
+ "schemars",
+ "serde",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2418,16 +2429,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxidt-agent-setup"
-version = "0.2.0"
-source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-agent-setup-v0.2.0#8a5dee28014b351d02af4df0fa37c68070cb4e3e"
-dependencies = [
- "chrono",
- "schemars",
- "serde",
-]
-
-[[package]]
 name = "oxidt-auth"
 version = "0.15.0"
 source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.15.0#bb0096498473280eccb5a98596e3c7ebeb3cd2ab"
@@ -4063,6 +4064,7 @@ dependencies = [
 name = "thermite"
 version = "0.1.0"
 dependencies = [
+ "agent-setup",
  "async-trait",
  "axum",
  "chrono",
@@ -4072,7 +4074,6 @@ dependencies = [
  "governor",
  "hex",
  "markdown",
- "oxidt-agent-setup",
  "oxidt-auth",
  "oxidt-crypto 0.1.1 (git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-crypto-v0.1.1)",
  "oxidt-smtp",
