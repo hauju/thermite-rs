@@ -104,7 +104,7 @@ rmcp = { version = "3.0", features = [
 ], optional = true }
 schemars = { version = "1.2", optional = true }
 # The shared setup_project / verify_setup response shape, so agents learn it once across apps.
-oxidt-agent-setup = { git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-agent-setup-v0.2.0", optional = true }
+agent-setup = { version = "1", optional = true }
 
 # Optional observability
 # Self-reporting: thermite watches itself with its own SDK. Sized to what ingest actually reads,
@@ -147,7 +147,7 @@ server = [
     "dep:reqwest",
     "dep:rmcp",
     "dep:schemars",
-    "dep:oxidt-agent-setup",
+    "dep:agent-setup",
 ]
 
 [dev-dependencies]

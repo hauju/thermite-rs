@@ -31,7 +31,7 @@ use rmcp::{tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use oxidt_agent_setup::{EnvVar, Resource, Setup, Snippet, Verification};
+use agent_setup::{EnvVar, Resource, Setup, Snippet, Verification, VerifyInput};
 use serde::Serialize;
 use thermite_core::api::{
     admin, analyses, fixes, issues, monitors, projects, releases, stats, triage,
@@ -129,19 +129,22 @@ fn setup_of(base_url: &str, project: admin::CreatedProject, created: bool) -> Se
         install: vec![
             Snippet {
                 target: "python".into(),
-                file_hint: Some("app entrypoint, before the framework starts; `pip install sentry-sdk`".into()),
+                file_hint: Some("app entrypoint, before the framework starts".into()),
+                packages: vec!["sentry-sdk".into()],
                 code: "import sentry_sdk\n\nsentry_sdk.init(traces_sample_rate=0.0)  # reads SENTRY_DSN".into(),
             },
             Snippet {
                 target: "javascript".into(),
-                file_hint: Some("first import of the entrypoint (instrument.ts on Node); `bun add @sentry/browser` or `@sentry/node`".into()),
+                file_hint: Some("first import of the entrypoint (instrument.ts on Node, with `@sentry/node`)".into()),
+                packages: vec!["@sentry/browser".into()],
                 code: format!(
                     "import * as Sentry from \"@sentry/browser\";\n\nSentry.init({{\n  dsn: \"{dsn}\",\n  tracesSampleRate: 0,\n}});"
                 ),
             },
             Snippet {
                 target: "rust".into(),
-                file_hint: Some("start of main; add the `thermite-sdk` crate".into()),
+                file_hint: Some("start of main".into()),
+                packages: vec!["thermite-sdk".into()],
                 code: "let options = thermite_sdk::Options::new(std::env::var(\"SENTRY_DSN\")?);\n// Held for the life of `main`: dropping it flushes the queue.\nlet _guard = thermite_sdk::init(options)?;".into(),
             },
         ],
@@ -349,12 +352,12 @@ impl McpTools {
     pub async fn verify_setup(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<ProjectRef>,
+        Parameters(input): Parameters<VerifyInput>,
     ) -> Result<CallToolResult, McpError> {
         self.authenticate(&parts).await?;
 
         present(
-            projects::event_bounds(self.db(), &input.project)
+            projects::event_bounds(self.db(), &input.id, input.since)
                 .await
                 .map(|(first, last)| {
                     Verification::from_events(
