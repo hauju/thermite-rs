@@ -2493,6 +2493,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxidt-mcp-card"
+version = "0.1.0"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-mcp-card-v0.1.0#4bb7e8c9e6ba66ffa862f4d1248cbf3617c10816"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "oxidt-smtp"
 version = "0.1.0"
 source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-smtp-v0.1.0#9940e7fbb0c12ea0df276d4f6c186c60a1a6cc29"
@@ -4076,6 +4085,7 @@ dependencies = [
  "markdown",
  "oxidt-auth",
  "oxidt-crypto 0.1.1 (git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-crypto-v0.1.1)",
+ "oxidt-mcp-card",
  "oxidt-smtp",
  "oxidt-umami",
  "percent-encoding",

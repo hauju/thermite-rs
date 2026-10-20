@@ -105,6 +105,8 @@ rmcp = { version = "3.0", features = [
 schemars = { version = "1.2", optional = true }
 # The shared setup_project / verify_setup response shape, so agents learn it once across apps.
 agent-setup = { version = "1", optional = true }
+# The SEP-2127 Server Card and AI Catalog served by server::card.
+oxidt-mcp-card = { git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-mcp-card-v0.1.0", optional = true }
 
 # Optional observability
 # Self-reporting: thermite watches itself with its own SDK. Sized to what ingest actually reads,
@@ -148,6 +150,7 @@ server = [
     "dep:rmcp",
     "dep:schemars",
     "dep:agent-setup",
+    "dep:oxidt-mcp-card",
 ]
 
 [dev-dependencies]

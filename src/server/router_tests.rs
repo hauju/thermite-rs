@@ -95,6 +95,40 @@ async fn llms_txt_is_served_without_authentication(pool: PgPool) {
     );
 }
 
+/// SEP-2127 discovery is public like `/llms.txt`: a client holding only the domain reads the
+/// catalog, finds the card for `/mcp`, and can fetch it again from its reserved location.
+#[sqlx::test]
+async fn the_ai_catalog_and_server_card_are_served_without_authentication(pool: PgPool) {
+    let base = serve(pool).await;
+    let catalog = client()
+        .get(format!("{base}/.well-known/ai-catalog.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(catalog.status(), 200);
+    assert_eq!(
+        catalog.headers()["content-type"],
+        "application/ai-catalog+json"
+    );
+    assert_eq!(catalog.headers()["access-control-allow-origin"], "*");
+    let catalog: serde_json::Value = catalog.json().await.unwrap();
+    let card = &catalog["entries"][0]["data"];
+    assert_eq!(card["remotes"][0]["url"], "http://localhost:8099/mcp");
+    assert_eq!(card["version"], env!("CARGO_PKG_VERSION"));
+
+    let hosted = client()
+        .get(format!("{base}/mcp/server-card"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hosted.status(), 200);
+    assert_eq!(
+        hosted.headers()["content-type"],
+        "application/mcp-server-card+json"
+    );
+    assert_eq!(&hosted.json::<serde_json::Value>().await.unwrap(), card);
+}
+
 /// The docs are readable without rendering them: each page as Markdown, and all of them as
 /// one file — the same content the pages are built from.
 #[sqlx::test]

@@ -177,6 +177,8 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         .merge(server::health::health_router())
         // GET /llms.txt — orientation page so an agent can discover the MCP/REST surface itself.
         .merge(server::llms::llms_router(&app_state.config.base_url))
+        // GET /.well-known/ai-catalog.json and /mcp/server-card — SEP-2127 discovery.
+        .merge(server::card::card_router(&app_state.config.base_url))
         // GET /stats.js and POST /api/send: the self-hosted Umami tracker, proxied same-origin
         // so ad-block lists cannot silently drop it. Both 404 unless UMAMI_HOST is set.
         .merge(umami::proxy::routes())
