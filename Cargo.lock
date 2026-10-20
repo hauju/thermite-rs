@@ -3777,6 +3777,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxidt-mcp-card"
+version = "0.1.0"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-mcp-card-v0.1.0#4bb7e8c9e6ba66ffa862f4d1248cbf3617c10816"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5538,6 +5547,7 @@ dependencies = [
  "hex",
  "markdown",
  "oxidt-agent-setup",
+ "oxidt-mcp-card",
  "percent-encoding",
  "reqwest 0.12.28",
  "rmcp",
