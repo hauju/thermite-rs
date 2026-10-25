@@ -819,7 +819,7 @@ async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
     assert_eq!(again["created"], false);
     assert_eq!(again["env"][0]["value"], first["env"][0]["value"]);
 
-    let verify = call(3, "verify_setup", serde_json::json!({ "project": "acme" }));
+    let verify = call(3, "verify_setup", serde_json::json!({ "id": "acme" }));
     let (_, _, body) = mcp_call(&base, &token, Some(&session), verify).await;
     let body = &body.expect("no payload")["result"]["structuredContent"];
     assert_eq!(body["status"], "waiting");
