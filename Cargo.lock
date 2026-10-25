@@ -2430,8 +2430,8 @@ dependencies = [
 
 [[package]]
 name = "oxidt-auth"
-version = "0.15.0"
-source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.15.0#bb0096498473280eccb5a98596e3c7ebeb3cd2ab"
+version = "0.16.1"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.16.1#84a7b3bcda83a54af467a0582673a839a54565d1"
 dependencies = [
  "async-trait",
  "axum",
@@ -2440,7 +2440,7 @@ dependencies = [
  "ciborium",
  "governor",
  "jsonwebtoken",
- "oxidt-crypto 0.1.1 (git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.15.0)",
+ "oxidt-crypto 0.1.1 (git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.16.1)",
  "reqwest 0.13.5",
  "ring",
  "serde",
@@ -2458,7 +2458,7 @@ dependencies = [
 [[package]]
 name = "oxidt-crypto"
 version = "0.1.1"
-source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.15.0#bb0096498473280eccb5a98596e3c7ebeb3cd2ab"
+source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-auth-v0.16.1#84a7b3bcda83a54af467a0582673a839a54565d1"
 dependencies = [
  "aes-gcm",
  "argon2",
