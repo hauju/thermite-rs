@@ -1,5 +1,5 @@
 [toolchain]
-# Pinned for reproducible builds. Topcoat 0.10 requires 1.98.
+# Pinned for reproducible builds. Topcoat 0.11 requires 1.99.
 # Bump deliberately, and keep .github/workflows/*.yml in step.
-channel = "1.98.1"
+channel = "1.99.0"
 components = ["rustfmt", "clippy"]

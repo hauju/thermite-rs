@@ -25,7 +25,7 @@ init:
 
 # Builds, bundles the assets and restarts on change, on http://localhost:3000 (keep BASE_URL in
 # .env on that origin, or sign-in's origin check refuses it). Needs
-# `cargo install topcoat-cli --version 0.10.0 --locked`.
+# `cargo install topcoat-cli --version 0.11.0 --locked`.
 serve: tw
     topcoat dev --package thermite
 
