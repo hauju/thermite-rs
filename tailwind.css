@@ -446,3 +446,12 @@ button.card:active,
     max-width: 100%;
     overflow-x: auto;
 }
+
+/* Focused fields: DaisyUI's focus colour on the field's own border, without
+   the second ring it draws as an offset outline. Forced-colors mode keeps the
+   outline, since there a border colour change is not a reliable indicator. */
+@media not (forced-colors: active) {
+    :is(.input, .select, .textarea, .file-input):is(:focus, :focus-within) {
+        outline: none;
+    }
+}
