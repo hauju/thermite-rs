@@ -20,6 +20,10 @@ const TEXT: &str = "text/plain; charset=utf-8";
 const XML: &str = "application/xml; charset=utf-8";
 const MARKDOWN: &str = "text/markdown; charset=utf-8";
 
+/// IndexNow ownership proof for thermite.rs, served at `/{key}.txt` by the marketing site only, so
+/// URL submissions to Bing and the other participating engines are accepted. Public by design.
+const INDEXNOW_KEY: &str = "07f108efc1b4c2de0a33a65932668132";
+
 /// The marketing and legal pages. Docs pages come from the docs registry, so a new page is in
 /// the sitemap the moment it is in the navigation.
 const PUBLIC_PAGES: &[&str] = &[
@@ -142,9 +146,16 @@ pub fn seo_router(origin: &str, demo: bool, site: bool) -> Router {
         return router;
     }
     let sitemap = sitemap_xml(origin, site);
-    router.route(
+    router = router.route(
         "/sitemap.xml",
         get(move || async move { text(XML, sitemap) }),
+    );
+    if !site {
+        return router;
+    }
+    router.route(
+        &format!("/{INDEXNOW_KEY}.txt"),
+        get(|| async { text(TEXT, INDEXNOW_KEY) }),
     )
 }
 
