@@ -60,9 +60,6 @@ topcoat-docs-kit = { git = "https://github.com/oxidt/oxidt-docs-kit", rev = "5f8
 auth = { package = "oxidt-auth", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-auth-v0.17.0", optional = true }
 crypto = { package = "oxidt-crypto", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-crypto-v0.1.1", optional = true }
 smtp = { package = "oxidt-smtp", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-smtp-v0.1.0", optional = true }
-# Self-hosted Umami analytics: the same-origin tracker proxy (/stats.js, /api/send). The tag
-# itself is written by the page document (`web::ui::document`), from UMAMI_WEBSITE_ID.
-umami = { package = "oxidt-umami", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-umami-v0.1.0", features = ["server"], optional = true }
 # Ingest, grouping, and the queries the dashboard and the MCP tools both read.
 thermite-core = { path = "crates/thermite-core", optional = true }
 
@@ -78,7 +75,7 @@ sqlx = { version = "0.8", default-features = false, features = [
 ], optional = true }
 uuid = { version = "1", features = ["v4", "serde"], optional = true }
 axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "signal", "macros"], optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "signal", "macros", "sync"], optional = true }
 tower-sessions = { version = "0.14", features = ["signed"], optional = true }
 tower-sessions-sqlx-store = { version = "0.15", features = ["postgres"], optional = true }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "trace"], optional = true }
@@ -89,7 +86,7 @@ hex = { version = "0.4", optional = true }
 url = { version = "2.5", optional = true }
 async-trait = { version = "0.1", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-# Alert webhook delivery (server::alerts).
+# Alert webhook delivery (server::alerts), and the Oxidt Analytics relay and crawler report.
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
@@ -142,7 +139,6 @@ server = [
     "auth/local-login",
     "dep:crypto",
     "dep:smtp",
-    "dep:umami",
     "dep:thermite-core",
     "dep:thermite-sdk",
     "dep:rustls",

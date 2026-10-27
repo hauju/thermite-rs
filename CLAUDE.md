@@ -57,7 +57,7 @@ crates/thermite-sdk/    the reporting client, for thermite itself and any app th
 migrations/             one sequence for the whole workspace
 ```
 
-Auth (local sign-in, sessions, the login page), crypto, smtp and the Umami proxy come from
+Auth (local sign-in, sessions, the login page), crypto and smtp come from
 [oxidt-kit](https://github.com/oxidt/oxidt-kit) as git dependencies pinned by tag
 (`auth = { package = "oxidt-auth", ... }` — renamed so call sites stay `auth::`). The login page
 is oxidt-auth's own Topcoat component (`auth::topcoat::local_login_page`).
@@ -538,15 +538,17 @@ instead, set in the same layer as the hardening headers. `/` and `/pricing` add
 `SoftwareApplication` JSON-LD sharing one `@id`, with monthly `Offer`s; the pricing offers repeat
 the card literals on purpose, so keep the two in step.
 
-**Analytics is self-hosted Umami** (`oxidt-umami`), configured by `UMAMI_HOST` and
-`UMAMI_WEBSITE_ID` at runtime and never at compile time: the image on ghcr.io is the one every
-self-hoster pulls, so an instance with both unset must ship no tracker tag and call nowhere. The
-tag is written last in `<head>` by the documents (`ui::umami_tag`). The tracker is proxied
-same-origin at `/stats.js` and
-`/api/send`, because `umami.*` hostnames sit on the standard ad-block lists and a cross-origin tag
-fails invisibly: the page works and the numbers are quietly wrong. thermite.rs and
-demo.thermite.rs each carry their own website id, so the demo's traffic never lands in the
-product's numbers.
+**Analytics is Oxidt Analytics, on thermite.rs only.** `ANALYTICS_SITE` (the site's public id)
+is read at runtime and only with `THERMITE_SITE` on (`Config::analytics_site`): the image on
+ghcr.io is the one every self-hoster pulls, so any other instance — the demo included — ships no
+tracker tag and calls nowhere, whatever its environment says. The tag is written last in
+`<head>` by the documents (`web::analytics::tracker`). With `ANALYTICS_KEY` also set, the
+tracker and its beacons are relayed first-party at `/stats.js` and `/e`
+(`server::analytics_relay`, passing the visitor IP as `x-oxidt-client-ip`), because blockers
+drop `analytics.oxidt.com/api/track` and a blocked beacon fails invisibly; and
+`server::crawl_report` batches crawler and AI-agent requests to `/api/crawl`. The crawl report
+skips `/api/`, `/mcp`, `/oauth`, `/auth/` and the probes: every Sentry SDK and MCP client looks
+automated, and reporting them would bury the crawlers. There are no custom events.
 
 **The docs are readable without rendering them.** `server::seo` serves every docs page as
 Markdown at `/docs/<path>.md` (each page links to its own with `rel="alternate"`) and the whole
@@ -678,8 +680,8 @@ for emailed codes. SMTP (`SMTP_HOST` + `SMTP_PORT` + `SMTP_FROM`, optional `SMTP
 `SMTP_PASSWORD` / `SMTP_SECURITY`) is otherwise optional. Then optional
 `THERMITE_MAX_ENVELOPE_BYTES` / `THERMITE_RATE_LIMIT_PER_MINUTE`, optional `THERMITE_DSN` +
 `THERMITE_RELEASE` + `ENVIRONMENT` for self-reporting (see "Self-reporting" below), optional
-`UMAMI_HOST` + `UMAMI_WEBSITE_ID` for web analytics and optional `THERMITE_SITE` /
-`THERMITE_SITE_URL` for the marketing pages (both "Dashboard").
+`THERMITE_SITE` / `THERMITE_SITE_URL` for the marketing pages (both "Dashboard"), and
+`ANALYTICS_SITE` + `ANALYTICS_KEY` for thermite.rs's own analytics (read only with the site on).
 
 ### Styling
 

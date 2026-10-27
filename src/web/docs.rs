@@ -28,8 +28,9 @@ use topcoat_docs_kit::{
     docs_search_page, docs_theme_script,
 };
 
+use super::analytics::tracker;
 use super::meta::{SITE_DESCRIPTION, page_meta, share_meta};
-use super::ui::{FAVICON, TAILWIND_CSS, brand, umami_tag};
+use super::ui::{FAVICON, TAILWIND_CSS, brand};
 
 const DEFAULT_PATH: &str = "getting-started/introduction";
 
@@ -153,7 +154,7 @@ async fn document(
                 >
                 <link rel="stylesheet" href="/docs-kit.css">
                 <link rel="stylesheet" href=(TAILWIND_CSS)>
-                umami_tag()
+                tracker()
             </head>
             <body>
                 <div

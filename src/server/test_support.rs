@@ -56,7 +56,7 @@ pub fn test_state(db: Database) -> AppState {
         site: false,
         site_url: None,
         waitlist: false,
-        umami_website_id: None,
+        analytics_site: None,
         db_max_connections: 10,
         db_ingest_max_connections: 10,
     };
@@ -69,6 +69,7 @@ pub fn test_state(db: Database) -> AppState {
         admin_password_hash: None,
         // Cheap and unverifiable: the tests that exercise the password step hash a real one.
         dummy_password_hash: String::new(),
+        analytics_key: None,
     };
 
     let thermite_config = thermite_core::Config::from_env(&config.base_url);

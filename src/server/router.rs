@@ -139,6 +139,11 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
     // of asset requests from an office NAT full of dashboard users never trips it.
     let global_rate_limiter = server::security::IpRateLimiter::per_minute(3000, trust_proxy);
     let pool = app_state.db.pool.clone();
+    // Oxidt Analytics: both are `None` on every instance but the marketing site (see
+    // `Config::analytics_site`), so a self-hosted one mounts no relay and reports nothing.
+    let analytics_site = app_state.config.analytics_site.as_deref();
+    let analytics_key = analytics_site.and(app_state.secrets.analytics_key.as_deref());
+    let crawl_report = server::crawl_report::spawn(analytics_site, analytics_key);
 
     // Public sandbox: GET /demo signs anyone in as the shared demo user (see server::demo_login).
     let demo_login = if demo {
@@ -179,13 +184,18 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         .merge(server::llms::llms_router(&app_state.config.base_url))
         // GET /.well-known/ai-catalog.json and /mcp/server-card — SEP-2127 discovery.
         .merge(server::card::card_router(&app_state.config.base_url))
-        // GET /stats.js and POST /api/send: the self-hosted Umami tracker, proxied same-origin
-        // so ad-block lists cannot silently drop it. Both 404 unless UMAMI_HOST is set.
-        .merge(umami::proxy::routes())
+        // GET /stats.js and POST /e: the Oxidt Analytics tracker and its beacons, relayed
+        // first-party so blockers cannot silently drop them. Absent without an analytics key.
+        .merge(server::analytics_relay::router(analytics_key, trust_proxy))
         // The marketing pages, when this instance is not the marketing site (see `site_route`).
         .layer(axum::middleware::from_fn_with_state(
             site.clone(),
             marketing_site,
+        ))
+        // Crawler and AI agent visits, reported to Oxidt Analytics (see server::crawl_report).
+        .layer(axum::middleware::from_fn_with_state(
+            crawl_report,
+            server::crawl_report::forward,
         ))
         .layer(session_layer)
         // Brotli 6: 10-20% smaller than gzip at ~4 ms per page. The library default

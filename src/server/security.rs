@@ -194,11 +194,7 @@ pub(crate) fn rate_limit_key(
     peer: Option<SocketAddr>,
     trust_proxy_headers: bool,
 ) -> String {
-    if trust_proxy_headers
-        && let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
-        && let Some(last) = xff.split(',').next_back()
-        && let Ok(ip) = last.trim().parse::<IpAddr>()
-    {
+    if trust_proxy_headers && let Some(ip) = forwarded_ip(headers) {
         return format!("fwd:{ip}");
     }
 
@@ -206,6 +202,12 @@ pub(crate) fn rate_limit_key(
         Some(addr) => format!("peer:{}", addr.ip()),
         None => "peer:unknown".to_string(),
     }
+}
+
+/// The rightmost `X-Forwarded-For` hop: the one our own proxy appended (see [`rate_limit_key`]).
+pub(crate) fn forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
+    let xff = headers.get("x-forwarded-for")?.to_str().ok()?;
+    xff.split(',').next_back()?.trim().parse().ok()
 }
 
 /// Whether this client is inside `limiter`'s quota. Logs when it is not.

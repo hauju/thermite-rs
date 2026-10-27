@@ -53,9 +53,10 @@ pub struct Config {
     /// Hosted signup is behind a waitlist: the landing and pricing pages collect addresses instead
     /// of sending people to a registration that would refuse them.
     pub waitlist: bool,
-    /// Umami website id. Unset: no tracker tag is written into the page at all — the image is
-    /// public, so an instance nobody configured must phone nowhere.
-    pub umami_website_id: Option<String>,
+    /// Oxidt Analytics site public id (`ANALYTICS_SITE`), and only on the marketing site: the
+    /// image is public, so a self-hosted instance carries no tracker and phones nowhere even
+    /// with the variable set. `None` turns off the tracker, the relay and the crawler report.
+    pub analytics_site: Option<String>,
     /// Size of the interactive pool (dashboard, sessions, API, MCP).
     pub db_max_connections: u32,
     /// Size of the ingest pool — the ceiling on concurrent event digests.
@@ -103,6 +104,9 @@ impl Config {
             "sign-in configured"
         );
 
+        let site = get_env_optional("THERMITE_SITE")
+            .map(|v| v == "true")
+            .unwrap_or(false);
         Ok(Self {
             db_url: get_env("DATABASE_URL")?,
             base_url: get_env("BASE_URL")?,
@@ -127,15 +131,13 @@ impl Config {
                 .map(|v| v == "true")
                 .unwrap_or(false),
             demo_url: get_env_optional("THERMITE_DEMO_URL"),
-            site: get_env_optional("THERMITE_SITE")
-                .map(|v| v == "true")
-                .unwrap_or(false),
+            site,
             site_url: get_env_optional("THERMITE_SITE_URL")
                 .map(|v| v.trim_end_matches('/').to_string()),
             waitlist: get_env_optional("THERMITE_WAITLIST")
                 .map(|v| v == "true")
                 .unwrap_or(false),
-            umami_website_id: umami_website_id(get_env_optional("UMAMI_WEBSITE_ID")),
+            analytics_site: analytics_site(site, get_env_optional("ANALYTICS_SITE")),
             db_max_connections: parse_env_or("DATABASE_MAX_CONNECTIONS", 10),
             db_ingest_max_connections: parse_env_or("DATABASE_INGEST_MAX_CONNECTIONS", 10),
         })
@@ -184,18 +186,21 @@ fn check_sign_in(
     Ok(())
 }
 
-/// The Umami website id, or `None` for a value that is not one. It is interpolated into an
-/// HTML attribute on every page the server renders, so anything outside the id's own alphabet
-/// is refused rather than escaped — a typo in a deployment's environment must not be able to
-/// close the attribute and inject markup.
-fn umami_website_id(value: Option<String>) -> Option<String> {
+/// The Oxidt Analytics site id, or `None` off the marketing site or for a value that is not one.
+/// It is interpolated into an HTML attribute on every page the server renders, so anything
+/// outside the id's own alphabet is refused rather than escaped — a typo in a deployment's
+/// environment must not be able to close the attribute and inject markup.
+fn analytics_site(site: bool, value: Option<String>) -> Option<String> {
+    if !site {
+        return None;
+    }
     let id = value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
     if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Some(id);
     }
-    tracing::warn!("ignoring UMAMI_WEBSITE_ID: expected ASCII letters, digits and '-' only");
+    tracing::warn!("ignoring ANALYTICS_SITE: expected ASCII letters, digits and '-' only");
     None
 }
 
@@ -240,6 +245,9 @@ pub struct Secrets {
     /// A hash of a random string nobody has. `verify_password` runs against it when the address
     /// is not the admin's, so the time a rejection takes does not reveal which address that is.
     pub dummy_password_hash: String,
+    /// `ANALYTICS_KEY`, an Oxidt Analytics API key: lets the relay pass on the visitor's IP and
+    /// the crawler report post hits. Used only alongside `Config::analytics_site`.
+    pub analytics_key: Option<String>,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -294,6 +302,7 @@ impl Secrets {
             ),
             admin_password_hash,
             dummy_password_hash,
+            analytics_key: get_env_optional("ANALYTICS_KEY"),
         })
     }
 }
@@ -313,7 +322,7 @@ fn is_local_smtp_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_sign_in, umami_website_id};
+    use super::{analytics_site, check_sign_in};
 
     #[test]
     fn either_way_in_is_enough() {
@@ -341,17 +350,22 @@ mod tests {
     }
 
     #[test]
+    fn a_self_hosted_instance_never_loads_analytics() {
+        assert_eq!(analytics_site(false, Some("abc123".to_string())), None);
+    }
+
+    #[test]
     fn a_website_id_that_could_carry_markup_is_refused() {
         let id = "af413d12-39d7-4060-bc8d-6856f5b74ae1";
         assert_eq!(
-            umami_website_id(Some(format!("  {id}  "))).as_deref(),
+            analytics_site(true, Some(format!("  {id}  "))).as_deref(),
             Some(id)
         );
-        assert_eq!(umami_website_id(Some(String::new())), None);
-        assert_eq!(umami_website_id(None), None);
+        assert_eq!(analytics_site(true, Some(String::new())), None);
+        assert_eq!(analytics_site(true, None), None);
         // The value lands inside an HTML attribute; a quote must never reach it.
         assert_eq!(
-            umami_website_id(Some(r#"x"><script>alert(1)</script>"#.to_string())),
+            analytics_site(true, Some(r#"x"><script>alert(1)</script>"#.to_string())),
             None
         );
     }

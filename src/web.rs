@@ -3,6 +3,7 @@
 //! routes. The module tree is the URL tree: `web/projects.rs` serves `/projects`.
 
 mod about;
+mod analytics;
 mod components;
 mod ctx;
 mod dashboard;
