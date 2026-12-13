@@ -40,7 +40,7 @@ pub const PAGES: [(&str, &str); 5] = [
     ("Dashboard", "/dashboard"),
     ("Projects", "/projects"),
     ("Playground", "/playground"),
-    ("Settings", "/settings"),
+    ("Account settings", "/settings"),
     ("Docs", "/docs"),
 ];
 

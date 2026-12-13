@@ -10,14 +10,25 @@ use topcoat::{
 
 use super::components::{level_icon, sparkline};
 use super::ctx::{WebResultExt, done, require_user};
+use super::lucide;
 use super::ui::app_shell;
 use crate::errors_data::{dead_letters, project_overview, recent_issues, retry_alert};
 use crate::models::errors::{DeadLetterRow, FeedRow, ProjectOverviewRow, thousands};
+use topcoat::icon::icon;
 
 #[page]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
-    let rows = project_overview(user).await.web()?;
+    let mut rows = project_overview(user).await.web()?;
+    rows.sort_by_key(|r| {
+        (
+            !r.needs_attention(),
+            -r.unresolved_issues,
+            -r.events_last_24h,
+            -r.traces_last_24h,
+        )
+    });
+    let attention = rows.iter().filter(|r| r.needs_attention()).count();
     let feed = recent_issues(user).await.web()?;
     let letters = dead_letters(user).await.web()?;
 
@@ -25,12 +36,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
         app_shell(
             title: "Dashboard",
             <div>
-                <div class="mb-6">
-                    <h1 class="text-2xl font-semibold">"Dashboard"</h1>
-                    <p class="text-muted text-sm">
-                        "All projects at a glance. Anything that needs a look floats to the top."
-                    </p>
-                </div>
+                <h1 class="text-2xl font-semibold mb-6">"Dashboard"</h1>
                 if rows.is_empty() {
                     first_run()
                 } else {
@@ -54,36 +60,55 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             </div>
                         </section>
                     }
-                    // What happened, before what exists: the feed is the reason to open this
-                    // page; the per-project cards below are the map.
-                    <section class="mb-6">
-                        <h2
-                            class="text-xs font-medium uppercase tracking-wide text-muted mb-2"
-                        >
-                            "Needs a look"
-                        </h2>
-                        if feed.is_empty() {
-                            <div class="card bg-base-200 card-elevated">
-                                <div class="card-body py-6 items-center text-center">
-                                    <p class="text-muted">
-                                        "Nothing new in the last 24 hours."
-                                    </p>
-                                </div>
-                            </div>
-                        } else {
+                    if feed.is_empty() {
+                        <div class="flex items-center gap-2 text-sm text-muted mb-7">
+                            <span class="text-success">
+                                icon(data: lucide::CIRCLE_CHECK)
+                            </span>
+                            "No new or reopened issues to review · 24h"
+                        </div>
+                    } else {
+                        <section class="mb-7">
+                            <h2 class="font-semibold mb-3">
+                                "New and reopened issues · 24h"
+                            </h2>
                             <div class="flex flex-col gap-2">
                                 for item in &feed {
                                     feed_card(item: item)
                                 }
                             </div>
-                        }
-                    </section>
-                    <h2
-                        id="projects"
-                        class="text-xs font-medium uppercase tracking-wide text-muted mb-2 scroll-mt-4"
-                    >
-                        "Projects"
-                    </h2>
+                        </section>
+                    }
+                    <div class="flex items-center justify-between mb-3">
+                        <div>
+                            <h2 id="projects" class="font-semibold scroll-mt-4">
+                                "Project activity"
+                            </h2>
+                            <div class="text-xs text-muted mt-1">
+                                (if rows.len() == 1 {
+                                    "1 project".to_string()
+                                } else {
+                                    format!("{} projects", rows.len())
+                                })
+                                <span
+                                    class=(if attention > 0 {
+                                        "text-warning"
+                                    } else {
+                                        "text-muted"
+                                    })
+                                >
+                                    (format!(" · {attention} flagged"))
+                                </span>
+                            </div>
+                        </div>
+                        <a
+                            class="inline-flex items-center gap-1 text-sm text-muted hover:text-primary"
+                            href="/projects"
+                        >
+                            "Manage projects"
+                            icon(data: lucide::ARROW_RIGHT)
+                        </a>
+                    </div>
                     project_list(rows: &rows)
                 }
             </div>
@@ -141,63 +166,35 @@ async fn first_run(cx: &Cx) -> Result<impl View> {
 async fn totals(cx: &Cx, rows: &[ProjectOverviewRow]) -> Result<impl View> {
     let events: i64 = rows.iter().map(|r| r.events_last_24h).sum();
     let unresolved: i64 = rows.iter().map(|r| r.unresolved_issues).sum();
-    let attention = rows.iter().filter(|r| r.needs_attention()).count();
+    let traces = rows.iter().map(|r| r.traces_last_24h).sum();
+    let runs = rows.iter().map(|r| r.agent_runs_last_24h).sum();
     Ok(view! {
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-            stat_card(
-                title: "Projects",
-                value: rows.len().to_string(),
-                href: Some("/projects")
-            )
-            stat_card(title: "Events (24h)", value: thousands(events))
-            // Unresolved issues live on each project's board, and the list below is sorted so
-            // the projects carrying them come first.
-            stat_card(
-                title: "Unresolved issues",
-                value: thousands(unresolved),
-                href: Some("#projects")
-            )
-            stat_card(
-                title: "Projects needing attention",
-                value: attention.to_string(),
-                accent: attention > 0,
-                href: Some("#projects")
-            )
-        </div>
-    })
-}
-
-#[component]
-async fn stat_card(
-    cx: &Cx,
-    title: &'static str,
-    value: String,
-    #[default] accent: bool,
-    #[default] href: Option<&'static str>,
-) -> Result<impl View> {
-    // An `<a>` without an `href` is plain content, so one element serves both kinds of tile.
-    Ok(view! {
-        <a
-            href=(href)
-            class=(if href.is_some() {
-                "card bg-base-200 card-elevated hover:border-primary/50 transition-colors"
-            } else {
-                "card bg-base-200 card-elevated"
-            })
+        <div
+            class="grid grid-cols-2 md:grid-cols-4 border border-base-300 rounded-xl bg-base-200 mb-4"
         >
-            <div class="card-body p-4">
-                <div class="text-xs text-muted">(title)</div>
-                <div
-                    class=(if accent {
-                        "text-2xl font-semibold mt-1 tabular-nums text-warning"
-                    } else {
-                        "text-2xl font-semibold mt-1 tabular-nums"
-                    })
-                >
-                    (value)
+            <a class="p-4 hover:text-primary" href="#projects">
+                <div class="text-xs text-muted mb-2">"Unresolved issues"</div>
+                <div class="text-2xl font-semibold tabular-nums">
+                    (thousands(unresolved))
+                </div>
+            </a>
+            <div class="p-4 border-l border-base-300">
+                <div class="text-xs text-muted mb-2">"Events · 24h"</div>
+                <div class="text-2xl font-semibold tabular-nums">
+                    (thousands(events))
                 </div>
             </div>
-        </a>
+            <div class="p-4 border-t md:border-t-0 md:border-l border-base-300">
+                <div class="text-xs text-muted mb-2">"Traces · 24h"</div>
+                <div class="text-2xl font-semibold tabular-nums">
+                    (thousands(traces))
+                </div>
+            </div>
+            <div class="p-4 border-l border-t md:border-t-0 border-base-300">
+                <div class="text-xs text-muted mb-2">"Agent runs · 24h"</div>
+                <div class="text-2xl font-semibold tabular-nums">(thousands(runs))</div>
+            </div>
+        </div>
     })
 }
 
@@ -319,20 +316,35 @@ async fn feed_card(cx: &Cx, item: &FeedRow) -> Result<impl View> {
 
 #[component]
 async fn project_list(cx: &Cx, rows: &[ProjectOverviewRow]) -> Result<impl View> {
-    let mut sorted: Vec<&ProjectOverviewRow> = rows.iter().collect();
-    // Attention first, then the busiest — the quiet tail is what you scroll past, not through.
-    sorted.sort_by_key(|r| (!r.needs_attention(), -r.events_last_24h));
+    let peak = rows
+        .iter()
+        .map(|r| r.unresolved_issues)
+        .max()
+        .unwrap_or(0)
+        .max(1);
     Ok(view! {
-        <div class="flex flex-col gap-3">
-            for row in sorted {
-                overview_card(row: row)
+        <div
+            class="border border-base-300 rounded-xl divide-y divide-base-300 overflow-hidden"
+        >
+            <div
+                class="flex gap-3 sm:gap-4 xl:gap-6 items-center py-3 px-3 sm:px-5 bg-base-200 text-xs text-muted"
+            >
+                <span class="flex-1">"Project"</span>
+                <span class="w-20 sm:w-24 text-right">"Events · 24h"</span>
+                <span class="hidden md:block w-20 text-right">"Traces · 24h"</span>
+                <span class="hidden md:block w-28 text-right">"Agent runs · 24h"</span>
+                <span class="w-20 sm:w-36 xl:w-48 text-right">"Unresolved"</span>
+                <span class="hidden sm:block w-4"></span>
+            </div>
+            for row in rows {
+                overview_row(row: row, peak: peak)
             }
         </div>
     })
 }
 
 #[component]
-async fn overview_card(cx: &Cx, row: &ProjectOverviewRow) -> Result<impl View> {
+async fn overview_row(cx: &Cx, row: &ProjectOverviewRow, peak: i64) -> Result<impl View> {
     let href = format!("/projects/{}", row.slug);
     let plural = |n: i64, one: &str, many: &str| {
         if n == 1 {
@@ -342,54 +354,48 @@ async fn overview_card(cx: &Cx, row: &ProjectOverviewRow) -> Result<impl View> {
         }
     };
     Ok(view! {
-        // The whole card is the link: nothing inside it is interactive, and a name-only target
-        // left most of the card a dead click.
-        <a
-            href=(&href)
-            class="card bg-base-200 card-elevated hover:border-primary/50 transition-colors"
+        <div
+            class="relative flex items-center gap-3 sm:gap-4 xl:gap-6 px-3 sm:px-5 py-3.5 text-sm hover:bg-base-200"
         >
-            <div class="card-body p-4 gap-2">
-                <div class="flex items-center justify-between gap-3 sm:gap-4">
-                    <div class="min-w-0">
-                        <div class="font-medium truncate">(&row.name)</div>
-                        <div class="text-xs text-muted font-mono truncate">
-                            (&row.slug)
-                        </div>
+            <div class="flex-1 min-w-0">
+                <a
+                    class="block font-medium truncate after:absolute after:inset-0 hover:text-primary"
+                    href=(&href)
+                    title=(&row.name)
+                >
+                    (&row.name)
+                </a>
+                if row.traces_last_24h > 0 {
+                    <div
+                        class="md:hidden relative flex flex-wrap gap-x-1.5 text-xs text-muted mt-1"
+                    >
+                        <a class="hover:text-primary" href=(format!("{href}/traces"))>
+                            (plural(row.traces_last_24h, "1 trace", "traces"))
+                        </a>
+                        if row.agent_runs_last_24h > 0 {
+                            <a
+                                class="hover:text-primary"
+                                href=(format!("{href}/agents"))
+                            >
+                                (plural(row.agent_runs_last_24h, "1 run", "runs"))
+                            </a>
+                        }
+                        <span>"· 24h"</span>
                     </div>
-                    // The right block cannot shrink, so on a phone it ate the name column
-                    // until the slug truncated to five characters. The sparkline is the one
-                    // part that carries no number, so it goes first.
-                    <div class="flex items-center gap-4 sm:gap-6 shrink-0">
-                        <div class="hidden sm:block">
-                            sparkline(counts: &row.series)
-                        </div>
-                        <div class="text-right w-16">
-                            <div class="text-lg font-medium tabular-nums">
-                                (thousands(row.events_last_24h))
-                            </div>
-                            <div class="text-xs text-muted">"events 24h"</div>
-                        </div>
-                        <div class="text-right w-16">
-                            <div class="text-lg font-medium tabular-nums">
-                                (thousands(row.unresolved_issues))
-                            </div>
-                            <div class="text-xs text-muted">"unresolved"</div>
-                        </div>
-                    </div>
-                </div>
+                }
                 if row.needs_attention() {
-                    <div class="flex flex-wrap gap-1.5">
+                    <div class="flex flex-wrap gap-1.5 mt-1">
                         if row.new_issues_24h > 0 {
-                            <span class="badge badge-warning badge-sm">
-                                (plural(
-                                    row.new_issues_24h,
-                                    "1 new issue (24h)",
-                                    "new issues (24h)",
-                                ))
+                            <span
+                                class="badge badge-warning badge-sm h-auto whitespace-normal"
+                            >
+                                (plural(row.new_issues_24h, "1 new issue", "new issues"))
                             </span>
                         }
                         if row.monitors_failing > 0 {
-                            <span class="badge badge-error badge-sm">
+                            <span
+                                class="badge badge-error badge-sm h-auto whitespace-normal"
+                            >
                                 (plural(
                                     row.monitors_failing,
                                     "1 cron monitor failing",
@@ -398,7 +404,9 @@ async fn overview_card(cx: &Cx, row: &ProjectOverviewRow) -> Result<impl View> {
                             </span>
                         }
                         if row.alerts_dead_lettered > 0 {
-                            <span class="badge badge-error badge-sm">
+                            <span
+                                class="badge badge-error badge-sm h-auto whitespace-normal"
+                            >
                                 (plural(
                                     row.alerts_dead_lettered,
                                     "1 alert undeliverable",
@@ -409,6 +417,48 @@ async fn overview_card(cx: &Cx, row: &ProjectOverviewRow) -> Result<impl View> {
                     </div>
                 }
             </div>
-        </a>
+            if row.events_last_24h > 0 {
+                <div class="hidden xl:block">sparkline(counts: &row.series)</div>
+            }
+            <span class="w-20 sm:w-24 text-right tabular-nums text-muted">
+                (thousands(row.events_last_24h))
+            </span>
+            <a
+                class="relative hidden md:block w-20 text-right tabular-nums hover:text-primary hover:underline"
+                href=(format!("{href}/traces"))
+                aria-label=(format!(
+                    "{} traces for {} in 24 hours",
+                    row.traces_last_24h,
+                    row.name,
+                ))
+            >
+                (thousands(row.traces_last_24h))
+            </a>
+            <a
+                class="relative hidden md:block w-28 text-right tabular-nums hover:text-primary hover:underline"
+                href=(format!("{href}/agents"))
+                aria-label=(format!(
+                    "{} agent runs for {} in 24 hours",
+                    row.agent_runs_last_24h,
+                    row.name,
+                ))
+            >
+                (thousands(row.agent_runs_last_24h))
+            </a>
+            <div class="w-20 sm:w-36 xl:w-48 flex justify-end items-center gap-3">
+                <progress
+                    aria-hidden="true"
+                    class="progress progress-primary hidden sm:block flex-1 h-1"
+                    max=(peak.to_string())
+                    value=(row.unresolved_issues.to_string())
+                ></progress>
+                <span class="min-w-10 text-right font-medium tabular-nums">
+                    (thousands(row.unresolved_issues))
+                </span>
+            </div>
+            <span class="hidden sm:block w-4 text-muted">
+                icon(data: lucide::CHEVRON_RIGHT)
+            </span>
+        </div>
     })
 }

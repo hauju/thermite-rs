@@ -76,6 +76,8 @@ pub struct ProjectOverviewRow {
     pub name: String,
     pub unresolved_issues: i64,
     pub events_last_24h: i64,
+    pub traces_last_24h: i64,
+    pub agent_runs_last_24h: i64,
     /// Issues first seen inside the last 24 hours.
     pub new_issues_24h: i64,
     /// Cron monitors whose last run errored, missed its window, or overran.
@@ -676,6 +678,8 @@ mod convert {
                 name: p.name,
                 unresolved_issues: p.unresolved_issues,
                 events_last_24h: p.events_last_24h,
+                traces_last_24h: p.traces_last_24h,
+                agent_runs_last_24h: p.agent_runs_last_24h,
                 new_issues_24h: p.new_issues_24h,
                 monitors_failing: p.monitors_failing,
                 alerts_dead_lettered: p.alerts_dead_lettered,
