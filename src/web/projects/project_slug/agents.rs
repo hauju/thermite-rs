@@ -27,17 +27,13 @@ async fn agents(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: format!("{slug} agent analytics"),
+            project: Some(&slug),
             <div class="space-y-6">
                 <div>
                     <a class="text-sm text-muted hover:text-primary" href=(&board)>
                         (&slug)
                     </a>
-                    <div class="flex flex-wrap items-center justify-between gap-3">
-                        <h1 class="text-2xl font-semibold">"Agent analytics"</h1>
-                        <a class="btn btn-sm btn-outline" href=(&traces)>
-                            "View traces"
-                        </a>
-                    </div>
+                    <h1 class="text-2xl font-semibold">"Agent analytics"</h1>
                     <p class="text-sm text-muted">
                         "Last 24 hours · One run per trace. A failed span counts even if a retry succeeds."
                     </p>

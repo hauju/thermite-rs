@@ -37,6 +37,7 @@ pub async fn settings(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: format!("{} settings", project.name),
+            project: Some(&project.slug),
             <div class="max-w-3xl">
                 <div class="mb-6">
                     <div class="text-xs text-muted mb-1">

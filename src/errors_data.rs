@@ -423,8 +423,9 @@ pub async fn recent_traces(
     _user: &LoggedInData,
     slug: &str,
     failed: bool,
+    limit: Option<i64>,
 ) -> Result<Vec<thermite_core::api::traces::Summary>, AppError> {
-    thermite_core::api::traces::recent(&thermite().db, slug, failed, None)
+    thermite_core::api::traces::recent(&thermite().db, slug, failed, limit)
         .await
         .map_err(app_error)
 }

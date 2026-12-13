@@ -24,7 +24,7 @@ use topcoat::{
 
 use crate::errors_data::{
     Reader, components, environments, get_project, list_issues, list_monitors, project_stats,
-    readable_by, release_health, set_issues_status,
+    readable_by, recent_traces, release_health, set_issues_status,
 };
 use crate::models::AppError;
 use crate::models::errors::{
@@ -209,15 +209,47 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
     let filters = query.map(IssueFilters::new).unwrap_or_default();
 
     let project = get_project(reader, slug.clone()).await.web()?;
-    // A project nothing has ever reported into gets setup instructions in place of an empty
-    // board — zero stats over "nothing here" reads as broken, not as new.
+    // Keep active issue boards focused on triage. Trace-only projects have room
+    // for a short history. Public demo visitors never load trace metadata.
+    let recent = if can_write {
+        let limit = if project.total_issues == 0 { 5 } else { 1 };
+        recent_traces(require_user(cx).await?, &slug, false, Some(limit))
+            .await
+            .web()?
+    } else {
+        Vec::new()
+    };
     if project.total_issues == 0 {
         return Ok(view! {
             app_shell(
                 title: project.name.clone(),
+                project: Some(&slug),
                 <div>
-                    header(project: &project, can_write: can_write)
-                    first_event(project: &project)
+                    header(project: &project)
+                    if !recent.is_empty() {
+                        <div class="flex items-center gap-2 text-sm mb-6">
+                            <span class="text-success">
+                                icon(data: lucide::CIRCLE_CHECK)
+                            </span>
+                            "No issues reported"
+                        </div>
+                        traces::activity(slug: &slug, rows: &recent)
+                        <details class="group">
+                            <summary
+                                class="cursor-pointer text-sm font-medium flex items-center gap-2 py-3"
+                            >
+                                <span class="group-open:rotate-90">
+                                    icon(data: lucide::CHEVRON_RIGHT)
+                                </span>
+                                "Set up error tracking"
+                            </summary>
+                            first_event(project: &project, waiting: false)
+                        </details>
+                    } else if can_write {
+                        first_event(project: &project, waiting: true)
+                    } else {
+                        <p class="text-muted">"No issues reported."</p>
+                    }
                 </div>
             )
         }
@@ -257,8 +289,12 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: project.name.clone(),
+            project: Some(&slug),
             <div>
-                header(project: &project, can_write: can_write)
+                header(project: &project)
+                if !recent.is_empty() {
+                    traces::activity(slug: &slug, rows: &recent, compact: true)
+                }
                 stats_card(stats: &stats, filters: &filters, slug: &slug)
                 // Only rendered once a job has checked in: an instance that runs no cron jobs
                 // should not carry an empty panel forever.
@@ -409,32 +445,11 @@ async fn set_status(cx: &Cx, Form(pairs): Form<Vec<(String, String)>>) -> Result
 }
 
 #[component]
-async fn header(cx: &Cx, project: &ProjectSummary, can_write: bool) -> Result<impl View> {
-    let settings = format!("/projects/{}/settings", project.slug);
+async fn header(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     Ok(view! {
-        <div class="flex items-start justify-between gap-4 mb-6">
-            <div class="min-w-0">
-                <h1 class="text-2xl font-semibold truncate">(&project.name)</h1>
-                <div class="text-xs text-muted font-mono truncate">(&project.slug)</div>
-            </div>
-            if can_write {
-                <a
-                    href=(format!("/projects/{}/traces", project.slug))
-                    class="btn btn-sm btn-outline"
-                >
-                    "Traces"
-                </a>
-                <a
-                    href=(format!("/projects/{}/agents", project.slug))
-                    class="btn btn-sm btn-outline"
-                >
-                    "Agents"
-                </a>
-                <a href=(settings) class="btn btn-sm btn-outline shrink-0">
-                    icon(data: lucide::SETTINGS)
-                    "Settings"
-                </a>
-            }
+        <div class="mb-6">
+            <div class="text-sm text-muted truncate">(&project.name)</div>
+            <h1 class="text-2xl font-semibold">"Issues"</h1>
         </div>
     })
 }
@@ -1000,7 +1015,7 @@ fn monitor_badge(status: Option<&str>) -> &'static str {
 /// per SDK with it filled in, and a way to raise a test event without one. The page reloads
 /// itself every few seconds, so it turns into the board when the first event lands.
 #[component]
-async fn first_event(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
+async fn first_event(cx: &Cx, project: &ProjectSummary, waiting: bool) -> Result<impl View> {
     let sdks = [
         ("Python", snippet("python", &project.dsn)),
         ("JavaScript", snippet("javascript", &project.dsn)),
@@ -1010,9 +1025,9 @@ async fn first_event(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
         <div class="card bg-base-200 card-elevated">
             <div class="card-body gap-5">
                 <div>
-                    <h2 class="card-title text-base">"Send your first event"</h2>
+                    <h2 class="card-title text-base">"Send your first error"</h2>
                     <p class="text-sm text-muted">
-                        "Nothing has reported into this project yet. Point an SDK at its DSN — this page turns into the board on its own when the first event lands."
+                        "Use this DSN in your Sentry SDK to send errors to this project."
                     </p>
                 </div>
                 <div>
@@ -1052,11 +1067,13 @@ async fn first_event(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
                     }
                 </div>
                 <div class="flex items-center gap-3 flex-wrap text-sm">
-                    <span class="inline-flex items-center gap-2 text-muted">
-                        <span class="loading loading-spinner loading-xs"></span>
-                        "Waiting for the first event…"
-                    </span>
-                    <span class="ml-auto flex gap-2">
+                    if waiting {
+                        <span class="inline-flex items-center gap-2 text-muted">
+                            <span class="loading loading-spinner loading-xs"></span>
+                            "Waiting for the first error…"
+                        </span>
+                    }
+                    <span class="ml-auto flex flex-wrap gap-2">
                         <a href="/docs/guides/sdks" class="btn btn-sm btn-outline">
                             "SDK guide"
                         </a>
@@ -1065,8 +1082,10 @@ async fn first_event(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
                         </a>
                     </span>
                 </div>
-                <span hidden=(true) data-auto-refresh="5000"></span>
-                <script src=(ISSUES_JS) defer=(true)></script>
+                if waiting {
+                    <span hidden=(true) data-auto-refresh="5000"></span>
+                    <script src=(ISSUES_JS) defer=(true)></script>
+                }
             </div>
         </div>
     })

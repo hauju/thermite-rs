@@ -46,11 +46,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
     Ok(view! {
         app_shell(
-            title: "Settings",
+            title: "Account settings",
             <div class="max-w-3xl flex flex-col gap-6">
                 <div>
-                    <h1 class="text-2xl font-semibold mb-1">"Settings"</h1>
-                    <p class="text-muted">"Manage your account settings."</p>
+                    <h1 class="text-2xl font-semibold mb-1">"Account settings"</h1>
                 </div>
                 // The display name, and the email beside it as read-only text.
                 <div class="card bg-base-200 card-elevated">

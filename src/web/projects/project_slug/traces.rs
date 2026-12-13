@@ -3,11 +3,13 @@ use super::project_slug;
 use crate::errors_data::{get_trace, recent_traces, trace_endpoint};
 use crate::models::errors::{ago, thousands};
 use crate::web::ctx::{WebResultExt, require_user};
+use crate::web::lucide;
 use crate::web::ui::app_shell;
 use thermite_core::api::traces::{Span, Summary, Trace};
 use topcoat::{
     Result,
     context::Cx,
+    icon::icon,
     router::{page, query_params},
     view::{View, component, view},
 };
@@ -39,7 +41,7 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
         None => None,
     };
     let rows = if selected.is_none() {
-        recent_traces(user, &slug, failed).await.web()?
+        recent_traces(user, &slug, failed, None).await.web()?
     } else {
         Vec::new()
     };
@@ -51,6 +53,7 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: format!("{slug} traces"),
+            project: Some(&slug),
             <div class="space-y-6">
                 <div>
                     <a class="text-sm text-muted hover:text-primary" href=(&board)>
@@ -81,12 +84,13 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                             "Failed"
                         </a>
                     </div>
-                    <a class="btn btn-sm btn-outline" href=(format!("{board}/agents"))>
-                        "Agent analytics"
-                    </a>
-                    <form method="get" action=(&base) class="flex items-center gap-2">
+                    <form
+                        method="get"
+                        action=(&base)
+                        class="flex min-w-0 items-center gap-2"
+                    >
                         <input
-                            class="input input-sm font-mono"
+                            class="input input-sm min-w-0 font-mono"
                             name="trace"
                             aria-label="Trace ID"
                             placeholder="Trace ID"
@@ -166,6 +170,86 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                 }
             </div>
         )
+    })
+}
+
+#[component]
+pub(super) async fn activity(
+    cx: &Cx,
+    slug: &str,
+    rows: &[Summary],
+    #[default] compact: bool,
+) -> Result<impl View> {
+    let base = format!("/projects/{slug}/traces");
+    let now = chrono::Utc::now();
+    Ok(view! {
+        <section class="mb-5">
+            <div class="flex items-center justify-between mb-2">
+                <h2 class="font-semibold">
+                    (if compact { "Latest trace" } else { "Recent traces" })
+                </h2>
+                <a
+                    class="inline-flex items-center gap-1 text-sm text-muted hover:text-primary"
+                    href=(&base)
+                >
+                    "View all traces"
+                    icon(data: lucide::ARROW_RIGHT)
+                </a>
+            </div>
+            <div
+                class="border border-base-300 rounded-xl divide-y divide-base-300 overflow-hidden"
+            >
+                for row in rows {
+                    <a
+                        href=(format!("{base}?trace={}", row.trace_id))
+                        class="flex items-center gap-3 sm:gap-6 px-4 py-3 hover:bg-base-200 focus-visible:-outline-offset-2"
+                    >
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-medium truncate" title=(&row.name)>
+                                (&row.name)
+                            </div>
+                            <div
+                                class="text-xs text-muted flex items-center gap-2 mt-1"
+                            >
+                                <span class="font-mono truncate" title=(&row.trace_id)>
+                                    (&row.trace_id[..8])
+                                </span>
+                                <span class="shrink-0">
+                                    (if row.spans == 1 {
+                                        "1 span".to_string()
+                                    } else {
+                                        format!("{} spans", row.spans)
+                                    })
+                                </span>
+                            </div>
+                        </div>
+                        if row.failed {
+                            <span class="badge badge-sm badge-error">"Failed"</span>
+                        } else {
+                            <span
+                                class="text-success text-sm"
+                                role="img"
+                                aria-label="No failed spans"
+                                title="No failed spans"
+                            >
+                                icon(data: lucide::CIRCLE_CHECK)
+                            </span>
+                        }
+                        <div class="shrink-0 sm:w-24 text-right tabular-nums">
+                            <div class="text-sm">
+                                (duration(row.end_ns - row.start_ns))
+                            </div>
+                            <div
+                                class="text-xs text-muted mt-1"
+                                title=(row.last_seen.to_rfc3339())
+                            >
+                                (ago(row.last_seen, now))
+                            </div>
+                        </div>
+                    </a>
+                }
+            </div>
+        </section>
     })
 }
 

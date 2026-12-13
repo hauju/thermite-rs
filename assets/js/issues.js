@@ -95,6 +95,7 @@
     if (refresh) {
         setInterval(function () {
             var busy = document.hidden
+                || document.querySelector("#dashboard-drawer:checked, dialog[open]")
                 || boxes().some(function (b) { return b.checked; })
                 || (document.activeElement && document.activeElement.matches("input, textarea, select"));
             if (!busy) window.location.reload();

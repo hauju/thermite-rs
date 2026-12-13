@@ -103,6 +103,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: detail.title.clone(),
+            project: Some(&detail.project_slug),
             <div class="flex flex-col gap-6">
                 <div>
                     <a

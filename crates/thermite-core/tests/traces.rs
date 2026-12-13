@@ -46,6 +46,12 @@ async fn late_parent_and_retries_preserve_cost_and_project_scoped_errors(db: PgP
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_json(response).await, json!({}));
     }
+    assert!(
+        traces::recent(&db, "other", false, Some(5))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(matches!(
         traces::get(&db, "other", ID).await,
         Err(thermite_core::AppError::NotFound)
@@ -332,7 +338,7 @@ async fn retention_batches_count_spans_without_splitting_traces(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgPool) {
-    use thermite_core::api::agents;
+    use thermite_core::api::{agents, overview};
     let project = create_project(&db, "crew", PUBLIC_KEY).await;
     let other = create_project(&db, "other", &"b".repeat(32)).await;
     let state = state(db.clone());
@@ -377,6 +383,11 @@ async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgP
             200
         );
     }
+    let projects = overview::all(&db).await.unwrap();
+    for row in &projects {
+        assert_eq!(row.traces_last_24h, 3);
+        assert_eq!(row.agent_runs_last_24h, 2);
+    }
     let report = agents::report(&db, "crew").await.unwrap();
     assert_eq!(report.stats.runs, 2);
     assert_eq!(report.stats.runs_with_failed_spans, 1);
@@ -408,6 +419,11 @@ async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgP
         .execute(&db)
         .await
         .unwrap();
+    let projects = overview::all(&db).await.unwrap();
+    assert_eq!(projects[0].traces_last_24h, 0);
+    assert_eq!(projects[0].agent_runs_last_24h, 0);
+    assert_eq!(projects[1].traces_last_24h, 3);
+    assert_eq!(projects[1].agent_runs_last_24h, 2);
     let empty = agents::report(&db, "crew").await.unwrap();
     assert_eq!(empty.stats.runs, 0);
     assert_eq!(empty.stats.cost_usd, None);

@@ -20,7 +20,7 @@ use super::ctx::{FlashKind, WebResultExt, done, flash, require_user};
 use super::lucide;
 use super::ui::{app_shell, copy_button};
 use crate::errors_data::{create_project, list_projects};
-use crate::models::errors::{ProjectSummary, thousands};
+use crate::models::errors::ProjectSummary;
 
 /// The slug the server would accept for a display name: lowercase, with every run of characters
 /// outside `[a-z0-9_]` collapsed to one `-`.
@@ -39,66 +39,65 @@ fn slugify(name: &str) -> String {
 #[page]
 pub async fn page(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
-    let projects = list_projects(user).await.web()?;
+    let mut projects = list_projects(user).await.web()?;
+    projects.sort_by_cached_key(|p| p.name.to_lowercase());
 
     Ok(view! {
         app_shell(
             title: "Projects",
-            <div class="max-w-4xl">
-                <h1 class="text-2xl font-semibold mb-1">"Projects"</h1>
-                <p class="text-muted mb-6">
-                    "Each project has its own DSN. Point an SDK at one and its errors land here."
-                </p>
-                <div class="card bg-base-200 card-elevated mb-6">
-                    <div class="card-body gap-3">
-                        <div class="text-sm font-medium">"New project"</div>
-                        <form
-                            method="post"
-                            action="/projects/new"
-                            class="flex flex-wrap gap-2"
+            <div>
+                <div class="relative mb-6">
+                    <h1 class="text-2xl font-semibold pr-36">"Projects"</h1>
+                    <details open=(projects.is_empty())>
+                        <summary class="btn btn-primary btn-sm absolute right-0 top-0">
+                            icon(data: lucide::PLUS)
+                            "New project"
+                        </summary>
+                        <div
+                            class="border border-base-300 bg-base-200 rounded-xl mt-5 p-4"
                         >
-                            <label class="flex flex-col flex-1 min-w-40">
-                                <span class="text-xs mb-1">"Name"</span>
-                                <input
-                                    name="name"
-                                    class="input input-sm w-full"
-                                    placeholder="Checkout API"
-                                    required=(true)
-                                    maxlength="100"
-                                >
-                            </label>
-                            <label class="flex flex-col flex-1 min-w-40">
-                                <span class="text-xs mb-1">"Slug"</span>
-                                // Left blank, the slug follows the name.
-                                <input
-                                    name="slug"
-                                    class="input input-sm w-full font-mono"
-                                    placeholder="from the name"
-                                    pattern="[A-Za-z0-9_\\-]*"
-                                    title="letters, digits, - and _"
-                                >
-                            </label>
-                            <button
-                                class="btn btn-sm btn-primary self-end"
-                                type="submit"
+                            <form
+                                method="post"
+                                action="/projects/new"
+                                class="flex flex-wrap gap-2"
                             >
-                                "Create"
-                            </button>
-                        </form>
-                    </div>
-                </div>
-                if projects.is_empty() {
-                    <div class="empty-state">
-                        <div class="flex flex-col items-center text-center py-12">
-                            <p class="text-muted">
-                                "No projects yet. Create one above."
-                            </p>
+                                <label class="flex flex-col flex-1 min-w-40">
+                                    <span class="text-xs mb-1">"Name"</span>
+                                    <input
+                                        name="name"
+                                        class="input input-sm w-full"
+                                        placeholder="Checkout API"
+                                        required=(true)
+                                        maxlength="100"
+                                    >
+                                </label>
+                                <label class="flex flex-col flex-1 min-w-40">
+                                    <span class="text-xs mb-1">"Slug"</span>
+                                    // Left blank, the slug follows the name.
+                                    <input
+                                        name="slug"
+                                        class="input input-sm w-full font-mono"
+                                        placeholder="from the name"
+                                        pattern="[A-Za-z0-9_\\-]*"
+                                        title="letters, digits, - and _"
+                                    >
+                                </label>
+                                <button
+                                    class="btn btn-sm btn-primary self-end"
+                                    type="submit"
+                                >
+                                    "Create"
+                                </button>
+                            </form>
                         </div>
-                    </div>
-                } else {
-                    <div class="flex flex-col gap-3">
+                    </details>
+                </div>
+                if !projects.is_empty() {
+                    <div
+                        class="border border-base-300 rounded-xl divide-y divide-base-300"
+                    >
                         for project in &projects {
-                            project_card(project: project)
+                            project_row(project: project)
                         }
                     </div>
                 }
@@ -134,71 +133,64 @@ async fn new(cx: &Cx, Form(form): Form<NewProject>) -> Result<SeeOther> {
 }
 
 #[component]
-async fn project_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
+async fn project_row(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let board = format!("/projects/{}", project.slug);
-    let settings = format!("/projects/{}/settings", project.slug);
-    let settings_label = format!("Settings for {}", project.name);
+    let count = project.keys.len() + 1;
     Ok(view! {
-        <div class="card bg-base-200 card-elevated">
-            <div class="card-body gap-3">
-                <div class="flex items-center justify-between gap-4">
-                    <div>
-                        <a href=(&board) class="font-medium hover:text-primary">
-                            (&project.name)
-                        </a>
-                        <div class="text-xs text-muted font-mono">(&project.slug)</div>
-                    </div>
-                    // Same order as the dashboard card: events then unresolved.
-                    <div class="flex items-center gap-6 text-right">
-                        <div class="w-16">
-                            <div class="text-lg font-medium tabular-nums">
-                                (thousands(project.events_last_24h))
-                            </div>
-                            <div class="text-xs text-muted">"events 24h"</div>
-                        </div>
-                        <div class="w-16">
-                            <div class="text-lg font-medium tabular-nums">
-                                (thousands(project.unresolved_issues))
-                            </div>
-                            <div class="text-xs text-muted">"unresolved"</div>
-                        </div>
-                        <a
-                            href=(&settings)
-                            class="btn btn-sm btn-outline shrink-0"
-                            aria-label=(settings_label)
-                        >
-                            icon(data: lucide::SETTINGS)
-                            <span class="hidden sm:inline">"Settings"</span>
-                        </a>
-                    </div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-muted mb-1">
-                        "DSN"
-                    </div>
-                    dsn_row(dsn: &project.dsn)
-                </div>
-                // Labeled component DSNs, read-only — minting and revoking live in settings.
-                if !project.keys.is_empty() {
-                    <div>
-                        <div class="text-xs uppercase tracking-wide text-muted mb-1">
-                            "Component DSNs"
-                        </div>
-                        <div class="flex flex-col gap-1.5">
-                            for key in &project.keys {
-                                <div class="flex items-center gap-2">
-                                    <span
-                                        class="badge badge-neutral badge-sm font-mono shrink-0 w-28 justify-start truncate"
-                                    >
-                                        (&key.label)
-                                    </span>
-                                    dsn_row(dsn: &key.dsn)
-                                </div>
-                            }
-                        </div>
-                    </div>
-                }
+        <div class="relative px-3 sm:px-5 py-4">
+            <div class="absolute top-4 right-3 sm:right-5 flex items-center gap-2">
+                <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    data-copy=(&project.dsn)
+                    aria-label=(format!("Copy DSN for {}", project.name))
+                >
+                    icon(data: lucide::COPY)
+                    <span data-copy-label="">"Copy DSN"</span>
+                </button>
+                <a
+                    href=(format!("{board}/settings"))
+                    class="btn btn-sm btn-ghost btn-square"
+                    aria-label=(format!("Project settings for {}", project.name))
+                    title="Project settings"
+                >
+                    icon(data: lucide::SETTINGS)
+                </a>
             </div>
+            <a
+                href=(&board)
+                title=(&project.name)
+                class="flex flex-col sm:flex-row sm:items-baseline gap-x-3 mr-36 text-sm font-medium hover:text-primary"
+            >
+                <span class="truncate">(&project.name)</span>
+                <span class="text-xs font-mono text-muted truncate">
+                    (&project.slug)
+                </span>
+            </a>
+            <details class="group">
+                <summary
+                    class="cursor-pointer text-xs text-muted hover:text-primary flex items-center gap-1 mt-1 w-fit"
+                >
+                    <span class="group-open:rotate-90">
+                        icon(data: lucide::CHEVRON_RIGHT)
+                    </span>
+                    (if count == 1 {
+                        "1 DSN".to_string()
+                    } else {
+                        format!("{count} DSNs")
+                    })
+                </summary>
+                <div
+                    class="mt-4 grid sm:grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 text-xs"
+                >
+                    <span class="text-muted">"Default"</span>
+                    dsn_row(dsn: &project.dsn)
+                    for key in &project.keys {
+                        <span class="font-mono truncate sm:max-w-40">(&key.label)</span>
+                        dsn_row(dsn: &key.dsn)
+                    }
+                </div>
+            </details>
         </div>
     })
 }

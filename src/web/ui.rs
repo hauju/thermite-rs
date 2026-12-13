@@ -234,6 +234,7 @@ pub async fn brand(cx: &Cx, #[default] href: Option<&str>) -> Result<impl View> 
 pub async fn app_shell(
     cx: &Cx,
     #[into] title: String,
+    #[default] project: Option<&str>,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     let user = user(cx).await.clone();
@@ -251,7 +252,7 @@ pub async fn app_shell(
             title: title.clone(),
             <div class="drawer lg:drawer-open admin-shell">
                 <input id="dashboard-drawer" type="checkbox" class="drawer-toggle">
-                <div class="drawer-content flex flex-col">
+                <div class="drawer-content min-w-0 flex flex-col">
                     if user.is_none() {
                         <div
                             class="flex items-center gap-3 px-4 py-2 text-sm border-b border-warning/40 bg-warning/10"
@@ -303,41 +304,89 @@ pub async fn app_shell(
                         <div class="p-4">brand()</div>
                         if let Some(user) = &user {
                             <nav class="flex-1 p-3 flex flex-col gap-0.5">
-                                <button
-                                    type="button"
-                                    data-palette-open=""
-                                    class="nav-link flex items-center text-sm font-medium text-base-content/70 w-full"
-                                >
-                                    <span class="shrink-0 opacity-80">
-                                        icon(data: lucide::SEARCH)
-                                    </span>
-                                    <span class="flex-1 text-left">"Jump to…"</span>
-                                    <kbd class="kbd kbd-xs">"⌘K"</kbd>
-                                </button>
-                                nav_item(
-                                    href: "/dashboard",
-                                    label: "Dashboard",
-                                    data: lucide::LAYOUT_DASHBOARD
-                                )
-                                // Deliberately not a warning triangle: that is the brand mark's
-                                // silhouette, and it renders right above this in the same sidebar.
-                                nav_item(
-                                    href: "/projects",
-                                    label: "Projects",
-                                    data: lucide::LAYERS
-                                )
-                                nav_item(
-                                    href: "/playground",
-                                    label: "Playground",
-                                    data: lucide::FLASK_CONICAL
-                                )
-                                <div class="mt-auto flex flex-col gap-0.5">
+                                if let Some(slug) = project {
                                     nav_item(
-                                        href: "/settings",
-                                        label: "Settings",
+                                        href: "/dashboard",
+                                        label: "Dashboard",
+                                        data: lucide::LAYOUT_DASHBOARD
+                                    )
+                                    nav_item(
+                                        href: "/projects",
+                                        label: "All projects",
+                                        data: lucide::ARROW_LEFT
+                                    )
+                                    <button
+                                        type="button"
+                                        data-palette-open=""
+                                        class="flex items-center gap-2 my-3 p-2.5 text-sm font-medium border border-base-300 rounded-lg bg-base-100 hover:border-primary/60"
+                                        aria-haspopup="dialog"
+                                        title="Switch project (⌘K)"
+                                    >
+                                        <span class="text-primary">
+                                            icon(data: lucide::LAYERS)
+                                        </span>
+                                        <span class="sr-only">"Switch project"</span>
+                                        <span class="truncate flex-1 text-left">
+                                            (projects
+                                                .iter()
+                                                .find(|p| p.slug == slug)
+                                                .map_or(slug, |p| p.name.as_str()))
+                                        </span>
+                                        <span class="text-muted">
+                                            icon(data: lucide::CHEVRONS_UP_DOWN)
+                                        </span>
+                                    </button>
+                                    nav_item(
+                                        href: format!("/projects/{slug}"),
+                                        label: "Issues",
+                                        data: lucide::CIRCLE_ALERT,
+                                        issue_board: true
+                                    )
+                                    nav_item(
+                                        href: format!("/projects/{slug}/traces"),
+                                        label: "Traces",
+                                        data: lucide::GIT_BRANCH
+                                    )
+                                    nav_item(
+                                        href: format!("/projects/{slug}/agents"),
+                                        label: "Agents",
+                                        data: lucide::BOT
+                                    )
+                                    nav_item(
+                                        href: format!("/projects/{slug}/settings"),
+                                        label: "Project settings",
                                         data: lucide::SETTINGS
                                     )
-                                </div>
+                                } else {
+                                    <button
+                                        type="button"
+                                        data-palette-open=""
+                                        class="nav-link flex items-center text-sm font-medium text-base-content/70 w-full"
+                                    >
+                                        <span class="shrink-0 opacity-80">
+                                            icon(data: lucide::SEARCH)
+                                        </span>
+                                        <span class="flex-1 text-left">"Jump to…"</span>
+                                        <kbd class="kbd kbd-xs">"⌘K"</kbd>
+                                    </button>
+                                    nav_item(
+                                        href: "/dashboard",
+                                        label: "Dashboard",
+                                        data: lucide::LAYOUT_DASHBOARD
+                                    )
+                                    // Deliberately not a warning triangle: that is the brand mark's
+                                    // silhouette, and it renders right above this in the same sidebar.
+                                    nav_item(
+                                        href: "/projects",
+                                        label: "Projects",
+                                        data: lucide::LAYERS
+                                    )
+                                    nav_item(
+                                        href: "/playground",
+                                        label: "Playground",
+                                        data: lucide::FLASK_CONICAL
+                                    )
+                                }
                             </nav>
                             user_menu(username: &user.username, email: &user.email)
                         } else {
@@ -483,7 +532,7 @@ async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
                     <li>
                         <a href="/settings">
                             icon(data: lucide::SETTINGS)
-                            "Settings"
+                            "Account settings"
                         </a>
                     </li>
                     <li>
@@ -523,10 +572,10 @@ async fn nav_item(
     #[into] href: String,
     label: &'static str,
     data: IconData,
+    #[default] issue_board: bool,
 ) -> Result<impl View> {
-    // Active for the page itself and anything below it.
     let path = request::uri(cx).path();
-    let active = path == href || path.starts_with(&format!("{href}/"));
+    let active = path == href || (issue_board && path.starts_with("/issues/"));
     Ok(view! {
         <a
             href=(&href)
@@ -537,7 +586,15 @@ async fn nav_item(
             })
             aria-current=(active.then_some("page"))
         >
-            <span class="shrink-0 opacity-80">icon(data: data)</span>
+            <span
+                class=(if active {
+                    "shrink-0 text-primary"
+                } else {
+                    "shrink-0 opacity-80"
+                })
+            >
+                icon(data: data)
+            </span>
             <span class="flex-1">(label)</span>
         </a>
     })

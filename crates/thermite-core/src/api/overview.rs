@@ -1,7 +1,7 @@
 //! The instance-wide overview: every project, and whether it needs attention.
 //!
-//! Reads only counters and rollups — `issues`, `event_counts`, `monitors`, `notifications` —
-//! never `events`, so the landing page stays cheap no matter how much a project has ingested.
+//! Error volume comes from hourly counters. Trace and run totals count distinct traces
+//! with activity in the same rolling window as the agent report.
 
 use std::collections::BTreeMap;
 
@@ -83,6 +83,8 @@ pub struct ProjectOverview {
     pub name: String,
     pub unresolved_issues: i64,
     pub events_last_24h: i64,
+    pub traces_last_24h: i64,
+    pub agent_runs_last_24h: i64,
     /// Issues first seen inside the last 24 hours and still unresolved — one already dealt
     /// with needs no attention.
     pub new_issues_24h: i64,
@@ -142,6 +144,23 @@ pub async fn all(db: &PgPool) -> AppResult<Vec<ProjectOverview>> {
         counted.entry(project_id).or_default().insert(bucket, count);
     }
 
+    // Both counts use one database snapshot. A late span counts its trace once, and
+    // the agent report's view decides which of those traces represent agent runs.
+    let activity: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "select t.project_id, t.traces, coalesce(a.runs, 0)
+           from (select project_id, count(distinct trace_id) as traces
+                   from trace_spans where received_at >= now() - interval '24 hours'
+                  group by project_id) t
+           left join (select project_id, count(*) as runs from agent_runs_24h
+                       group by project_id) a using (project_id)",
+    )
+    .fetch_all(db)
+    .await?;
+    let activity: BTreeMap<_, _> = activity
+        .into_iter()
+        .map(|(id, traces, runs)| (id, (traces, runs)))
+        .collect();
+
     let overview = rows
         .into_iter()
         .map(
@@ -154,7 +173,11 @@ pub async fn all(db: &PgPool) -> AppResult<Vec<ProjectOverview>> {
                     at += Duration::hours(1);
                 }
 
+                let (traces_last_24h, agent_runs_last_24h) =
+                    activity.get(&id).copied().unwrap_or_default();
                 ProjectOverview {
+                    traces_last_24h,
+                    agent_runs_last_24h,
                     id,
                     slug,
                     name,
