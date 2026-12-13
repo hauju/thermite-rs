@@ -35,7 +35,8 @@ impl AppState {
         )
         .await?;
 
-        let thermite_config = thermite_core::Config::from_env(&config.base_url);
+        let mut thermite_config = thermite_core::Config::from_env(&config.base_url);
+        thermite_config.demo_project = config.demo_project.clone();
         let thermite = thermite_core::ThermiteState::new(db.pool.clone(), thermite_config.clone());
         let thermite_ingest =
             thermite_core::ThermiteState::new(db.ingest_pool.clone(), thermite_config);

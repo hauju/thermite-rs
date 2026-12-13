@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"owned!\" FROM organization_members m\n           JOIN organizations o ON o.id=m.org_id\n           WHERE m.user_id=$1 AND m.role='owner' AND NOT o.personal",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owned!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "944bae9e6c559f1a833e30a090b664ea9d7daf81120eaf376119b1c38852c01f"
+}

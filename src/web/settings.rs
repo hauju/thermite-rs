@@ -12,12 +12,15 @@ use topcoat::{
     view::{View, ViewExt, component, view},
 };
 
-use super::ctx::{FlashKind, WebResultExt, done, flash, login_data, require_user, session};
+use super::ctx::{
+    FlashKind, WebResultExt, done, flash, login_data, require_org, require_user, session,
+};
 use super::lucide;
-use super::ui::{app_shell, copy_button};
+use super::ui::{app_shell, copy_button, org_field};
 use crate::api_keys::{create_api_key, list_api_keys, revoke_api_key};
 use crate::errors_data::set_display_name;
 use crate::models::AppError;
+use crate::server::org;
 use crate::server::passkey_store::AppAuthPasskeyStore;
 use crate::server::state::AppState;
 
@@ -90,7 +93,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         </div>
                     </div>
                 </div>
-                api_keys_card(keys: &keys, new_token: new_token.as_deref())
+                organizations(user: user)
+                api_keys_card(user: user, keys: &keys, new_token: new_token.as_deref())
                 passkeys_card(passkeys: &passkeys)
             </div>
         )
@@ -116,8 +120,447 @@ async fn name(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
 }
 
 #[component]
+async fn organizations(cx: &Cx, user: &crate::models::user::LoggedInData) -> Result<impl View> {
+    let db = &AppState::global().db;
+    let org = &user.org;
+    let owner = org.role == "owner";
+    let members = org::members(db, org).await.web()?;
+    let pending = members
+        .iter()
+        .find_map(|m| m.transfer.map(|id| (id, m.email.clone())));
+    let invites = if org.manages() && !org.personal {
+        org::list_invites(db, org).await.web()?
+    } else {
+        Vec::new()
+    };
+    Ok(view! {
+        <div class="card bg-base-200 card-elevated">
+            <div class="card-body gap-3">
+                <h2 class="card-title text-lg">"Organizations"</h2>
+                <div class="flex flex-wrap gap-2 items-center">
+                    <code class="text-sm break-all">(&user.org.slug)</code>
+                    <span class="badge badge-neutral badge-sm">(&user.org.role)</span>
+                </div>
+                if org.personal {
+                    <p class="text-sm text-muted">
+                        "Only you can access your personal organization. Create a team to invite others."
+                    </p>
+                } else {
+                    if let Some((id, email)) = &pending {
+                        <form
+                            method="post"
+                            action="/settings/transfer"
+                            class="flex flex-wrap gap-2 items-center text-sm"
+                        >
+                            <input type="hidden" name="org" value=(org.id.to_string())>
+                            <input type="hidden" name="id" value=(id.to_string())>
+                            if owner {
+                                <span class="break-all">
+                                    "Waiting for "
+                                    (email)
+                                    " to accept ownership."
+                                </span>
+                                <button
+                                    class="btn btn-xs btn-outline"
+                                    name="decision"
+                                    value="cancel"
+                                >
+                                    "Cancel transfer"
+                                </button>
+                            } else {
+                                <span>
+                                    "The owner offered you this team. It will count toward your three-team limit."
+                                </span>
+                                <button
+                                    class="btn btn-xs btn-primary"
+                                    name="decision"
+                                    value="accept"
+                                >
+                                    "Accept ownership"
+                                </button>
+                                <button
+                                    class="btn btn-xs btn-outline"
+                                    name="decision"
+                                    value="decline"
+                                >
+                                    "Decline"
+                                </button>
+                            }
+                        </form>
+                    }
+                    <h3 class="font-medium">"Members"</h3>
+                    for member in &members {
+                        <form
+                            method="post"
+                            action="/settings/members"
+                            class="flex flex-wrap gap-2 items-center text-sm"
+                        >
+                            <input type="hidden" name="org" value=(org.id.to_string())>
+                            <input
+                                type="hidden"
+                                name="user"
+                                value=(member.id.to_string())
+                            >
+                            <span class="break-all flex-1">(&member.email)</span>
+                            <span class="badge badge-sm badge-neutral">
+                                (&member.role)
+                            </span>
+                            if member.role != "owner" {
+                                if owner {
+                                    if member.role == "admin" {
+                                        <button
+                                            class="btn btn-xs btn-outline"
+                                            name="action"
+                                            value="member"
+                                        >
+                                            "Make member"
+                                        </button>
+                                    } else {
+                                        <button
+                                            class="btn btn-xs btn-outline"
+                                            name="action"
+                                            value="admin"
+                                        >
+                                            "Make admin"
+                                        </button>
+                                    }
+                                    if pending.is_none() {
+                                        <details>
+                                            <summary class="btn btn-xs btn-outline">
+                                                "Transfer ownership"
+                                            </summary>
+                                            <p>
+                                                "They have seven days to accept. You’ll become an admin when they do."
+                                            </p>
+                                            <button
+                                                class="btn btn-xs btn-outline mt-2"
+                                                name="action"
+                                                value="transfer"
+                                            >
+                                                "Propose transfer"
+                                            </button>
+                                        </details>
+                                    }
+                                }
+                                if member.id == org.user_id {
+                                    <button
+                                        class="btn btn-xs btn-outline btn-error"
+                                        name="action"
+                                        value="remove"
+                                    >
+                                        "Leave organization"
+                                    </button>
+                                } else if owner
+                                    || (org.manages() && member.role == "member") {
+                                    <button
+                                        class="btn btn-xs btn-outline btn-error"
+                                        name="action"
+                                        value="remove"
+                                    >
+                                        "Remove"
+                                    </button>
+                                }
+                            }
+                        </form>
+                    }
+                }
+                if org.manages() && !org.personal {
+                    <h3 class="font-medium mt-2">"Invitations"</h3>
+                    <p class="text-sm text-muted">
+                        "Members can read and triage. Admins can also manage projects, members and keys. Links expire in seven days."
+                    </p>
+                    <form
+                        method="post"
+                        action="/settings/invites"
+                        class="flex flex-wrap gap-2"
+                    >
+                        <input type="hidden" name="org" value=(user.org.id.to_string())>
+                        <input
+                            type="email"
+                            name="email"
+                            class="input input-sm flex-1 min-w-40"
+                            aria-label="Member email"
+                            placeholder="Email address"
+                            required=(true)
+                        >
+                        <select
+                            name="role"
+                            class="select select-sm w-auto"
+                            aria-label="Role"
+                        >
+                            <option value="member">"Member"</option>
+                            if owner {
+                                <option value="admin">"Admin"</option>
+                            }
+                        </select>
+                        <button class="btn btn-sm btn-outline" type="submit">
+                            "Invite"
+                        </button>
+                    </form>
+                    for invite in &invites {
+                        <form
+                            method="post"
+                            action="/settings/invites/revoke"
+                            class="flex items-center gap-2 text-sm"
+                        >
+                            <input type="hidden" name="org" value=(org.id.to_string())>
+                            <input
+                                type="hidden"
+                                name="id"
+                                value=(invite.id.to_string())
+                            >
+                            <span class="flex-1 break-all">(&invite.email)</span>
+                            <span class="badge badge-neutral badge-sm">
+                                (&invite.role)
+                            </span>
+                            <button type="submit" class="btn btn-xs btn-outline">
+                                "Revoke"
+                            </button>
+                        </form>
+                    }
+                }
+                if owner && !org.personal && org.id != 1 {
+                    <details>
+                        <summary class="text-sm text-error cursor-pointer">
+                            "Delete organization"
+                        </summary>
+                        <form
+                            method="post"
+                            action="/settings/organizations/delete"
+                            class="mt-2"
+                        >
+                            <input type="hidden" name="org" value=(org.id.to_string())>
+                            <p class="text-sm mb-2">
+                                "This permanently deletes the organization and its keys. Remove all projects first."
+                            </p>
+                            <button type="submit" class="btn btn-error btn-sm">
+                                "Confirm deletion"
+                            </button>
+                        </form>
+                    </details>
+                }
+                <form
+                    method="post"
+                    action="/settings/organizations"
+                    class="flex flex-wrap gap-2 border-t border-base-300 pt-4 mt-2"
+                >
+                    <input
+                        type="text"
+                        name="slug"
+                        class="input input-sm flex-1 min-w-40"
+                        aria-label="New organization slug"
+                        placeholder="New organization slug"
+                        maxlength="64"
+                        pattern="[A-Za-z0-9-]+"
+                        required=(true)
+                    >
+                    <button class="btn btn-sm btn-primary" type="submit">
+                        "Create organization"
+                    </button>
+                </form>
+            </div>
+        </div>
+    })
+}
+
+#[derive(Deserialize)]
+struct NewOrg {
+    slug: String,
+}
+
+#[route(POST "./organizations")]
+async fn create_org(cx: &Cx, Form(form): Form<NewOrg>) -> Result<SeeOther> {
+    let user = require_user(cx).await?;
+    let id = uuid::Uuid::parse_str(&user.id)?;
+    let result = org::create(&AppState::global().db, id, &form.slug).await;
+    if let Ok(org) = result {
+        session(cx).insert(super::ctx::ACTIVE_ORG, org).await?;
+    }
+    Ok(done(
+        cx,
+        BACK.into(),
+        result.map(|_| "Organization created and selected".into()),
+    )
+    .await)
+}
+
+#[derive(Deserialize)]
+struct Member {
+    org: i64,
+    email: String,
+    role: String,
+}
+
+// Render the link directly. A redirect flash would persist the plaintext in Postgres.
+#[route(POST "./invites")]
+async fn invite_member(cx: &Cx, Form(form): Form<Member>) -> Result<topcoat::view::ViewHandle> {
+    let user = require_org(cx, form.org).await?;
+    let state = AppState::global();
+    let email = form.email.trim().to_lowercase();
+    let token = org::create_invite(&state.db, &user.org, &email, &form.role)
+        .await
+        .web()?;
+    let link = format!(
+        "{}/invite/{token}",
+        state.config.base_url.trim_end_matches('/')
+    );
+    let message = if let Some(sender) = crate::server::auth_store::AppEmailSender::new(state) {
+        let body = format!(
+            r#"<p>Join {} on Thermite as a {}.</p><p><a href="{link}">Review invitation</a></p><p>Sign in with this email address within seven days.</p>"#,
+            user.org.slug, form.role
+        );
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            sender.send(&email, "Thermite organization invitation", body),
+        )
+        .await
+        {
+            Ok(Ok(())) => "Invitation emailed. You can also share this link.",
+            _ => "Email delivery failed. Share this link directly.",
+        }
+    } else {
+        "Share this link directly with the recipient."
+    };
+    view! {
+        app_shell(
+            title: "Invitation created",
+            <div class="max-w-xl flex flex-col gap-3">
+                <h1 class="font-semibold text-2xl">
+                    "Invitation for "
+                    (&email)
+                </h1>
+                <p>
+                    (message)
+                    " Copy it now. It expires in seven days."
+                </p>
+                <div class="flex items-center gap-2">
+                    <code class="break-all text-sm">(&link)</code>
+                    copy_button(value: &link)
+                </div>
+                <a class="link" href="/settings">"Back to settings"</a>
+            </div>
+        )
+    }
+    .single()
+    .await
+}
+
+#[derive(Deserialize)]
+struct RevokeInvite {
+    org: i64,
+    id: uuid::Uuid,
+}
+
+#[route(POST "./invites/revoke")]
+async fn revoke_invitation(cx: &Cx, Form(form): Form<RevokeInvite>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
+    org::revoke_invite(&AppState::global().db, &user.org, form.id)
+        .await
+        .web()?;
+    Ok(done(cx, BACK.into(), Ok("Invitation revoked".into())).await)
+}
+
+#[derive(Deserialize)]
+struct ChangeMember {
+    org: i64,
+    user: uuid::Uuid,
+    action: org::Action,
+}
+
+#[route(POST "./members")]
+async fn change_member(cx: &Cx, Form(form): Form<ChangeMember>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
+    org::change_member(&AppState::global().db, &user.org, form.user, form.action)
+        .await
+        .web()?;
+    if form.user == user.org.user_id && form.action == org::Action::Remove {
+        session(cx).remove::<i64>(super::ctx::ACTIVE_ORG).await?;
+    }
+    let message = if form.action == org::Action::Transfer {
+        "Ownership transfer proposed"
+    } else {
+        "Membership updated"
+    };
+    Ok(done(cx, BACK.into(), Ok(message.into())).await)
+}
+
+#[derive(Deserialize)]
+struct Transfer {
+    org: i64,
+    id: uuid::Uuid,
+    decision: org::TransferDecision,
+}
+
+#[route(POST "./transfer")]
+async fn respond_to_transfer(cx: &Cx, Form(form): Form<Transfer>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
+    let result =
+        org::decide_transfer(&AppState::global().db, &user.org, form.id, form.decision).await;
+    let message = match form.decision {
+        org::TransferDecision::Accept => "Ownership transferred",
+        org::TransferDecision::Decline => "Ownership transfer declined",
+        org::TransferDecision::Cancel => "Ownership transfer cancelled",
+    };
+    Ok(done(cx, BACK.into(), result.map(|()| message.into())).await)
+}
+
+#[derive(Deserialize)]
+struct DeleteOrg {
+    org: i64,
+}
+
+#[route(POST "./organizations/delete")]
+async fn delete_org(cx: &Cx, Form(form): Form<DeleteOrg>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
+    let result = org::delete(&AppState::global().db, &user.org).await;
+    if matches!(result, Err(AppError::Unauthorized)) {
+        return Err(topcoat::router::error::forbidden().into());
+    }
+    if result.is_ok() {
+        session(cx).remove::<i64>(super::ctx::ACTIVE_ORG).await?;
+    }
+    Ok(done(
+        cx,
+        BACK.into(),
+        result.map(|()| "Organization deleted".into()),
+    )
+    .await)
+}
+
+#[derive(Deserialize)]
+struct ExtendKey {
+    id: String,
+    org: i64,
+    destination: i64,
+}
+
+#[route(POST "./keys/extend")]
+async fn extend_key(cx: &Cx, Form(form): Form<ExtendKey>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
+    let id = uuid::Uuid::parse_str(&user.id)?;
+    let key = uuid::Uuid::parse_str(&form.id)
+        .map_err(AppError::from)
+        .web()?;
+    let result = crate::server::api_key::extend(
+        &AppState::global().db,
+        id,
+        user.org.id,
+        form.destination,
+        key,
+    )
+    .await;
+    Ok(done(
+        cx,
+        BACK.into(),
+        result.map(|_| "Key added. The secret stays the same.".into()),
+    )
+    .await)
+}
+
+#[component]
 async fn api_keys_card(
     cx: &Cx,
+    user: &crate::models::user::LoggedInData,
     keys: &[crate::models::api_key::ApiKeyInfo],
     new_token: Option<&str>,
 ) -> Result<impl View> {
@@ -126,9 +569,10 @@ async fn api_keys_card(
             <div class="card-body">
                 <h2 class="card-title text-lg mb-1">"API keys"</h2>
                 <p class="text-sm text-muted mb-4">
-                    "Authenticate the CLI, integrations, and MCP clients. Keys are shown once."
+                    "Keys for this organization are shown once. Revoking here leaves access to other organizations unchanged."
                 </p>
                 <form method="post" action="/settings/keys" class="flex gap-2 mb-4">
+                    <input type="hidden" name="org" value=(user.org.id.to_string())>
                     <input
                         type="text"
                         name="name"
@@ -173,15 +617,22 @@ async fn api_keys_card(
                         for key in keys {
                             let prefix = format!("{}…", key.prefix);
                             <div
-                                class="flex items-center justify-between gap-3 p-3 rounded-lg bg-base-100 border border-base-300"
+                                class="flex flex-wrap items-center justify-between gap-3 p-3 rounded-lg bg-base-100 border border-base-300"
                             >
                                 <div class="min-w-0">
                                     <div class="font-medium truncate">(&key.name)</div>
                                     <div class="text-xs text-muted font-mono">(prefix)</div>
+                                    if !key.also_reaches.is_empty() {
+                                        <div class="text-xs text-muted break-all">
+                                            "Also reaches "
+                                            (key.also_reaches.join(", "))
+                                        </div>
+                                    }
                                 </div>
                                 <div class="flex items-center gap-3 shrink-0">
                                     <span class="text-xs text-muted">(&key.created_at)</span>
                                     <form method="post" action="/settings/keys/revoke">
+                                        org_field()
                                         <input type="hidden" name="id" value=(&key.id)>
                                         <button
                                             type="submit"
@@ -191,6 +642,31 @@ async fn api_keys_card(
                                         </button>
                                     </form>
                                 </div>
+                                if key.can_extend {
+                                    <form
+                                        method="post"
+                                        action="/settings/keys/extend"
+                                        class="flex gap-2 w-full"
+                                    >
+                                        org_field()
+                                        <input type="hidden" name="id" value=(&key.id)>
+                                        <select
+                                            name="destination"
+                                            class="select select-sm min-w-0 flex-1"
+                                            aria-label="Additional organization"
+                                        >
+                                            for org in &user.orgs {
+                                                if org.id != user.org.id
+                                                    && !key.also_reaches.contains(&org.slug) {
+                                                    <option value=(org.id.to_string())>(org.label())</option>
+                                                }
+                                            }
+                                        </select>
+                                        <button class="btn btn-sm btn-outline" type="submit">
+                                            "Add to organization"
+                                        </button>
+                                    </form>
+                                }
                             </div>
                         }
                     </div>
@@ -200,9 +676,15 @@ async fn api_keys_card(
     })
 }
 
+#[derive(Deserialize)]
+struct KeyName {
+    org: i64,
+    name: String,
+}
+
 #[route(POST "./keys")]
-async fn create_key(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+async fn create_key(cx: &Cx, Form(form): Form<KeyName>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
     match create_api_key(user, &form.name).await {
         Ok(created) => {
             if let Err(error) = session(cx).insert(NEW_TOKEN_KEY, created.token).await {
@@ -225,14 +707,15 @@ async fn create_key(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
 }
 
 #[derive(Deserialize)]
-struct Id {
+struct KeyGrant {
+    org: i64,
     id: String,
 }
 
-/// Scoped to the signed-in user's own keys: someone else's id revokes nothing.
+/// The current organization revokes only its own grant.
 #[route(POST "./keys/revoke")]
-async fn revoke_key(cx: &Cx, Form(form): Form<Id>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+async fn revoke_key(cx: &Cx, Form(form): Form<KeyGrant>) -> Result<SeeOther> {
+    let user = require_org(cx, form.org).await?;
     let outcome = revoke_api_key(user, &form.id)
         .await
         .map(|()| "API key revoked".to_string());
@@ -310,6 +793,11 @@ async fn passkeys_card(cx: &Cx, passkeys: &[auth::StoredPasskey]) -> Result<impl
             </div>
         </div>
     })
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: String,
 }
 
 /// The store scopes the delete by owner, so someone else's id removes nothing.

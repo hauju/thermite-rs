@@ -9,9 +9,9 @@ use topcoat::{
 };
 
 use super::components::{level_icon, sparkline};
-use super::ctx::{WebResultExt, done, require_user};
+use super::ctx::{WebResultExt, done, require_org, require_user};
 use super::lucide;
-use super::ui::app_shell;
+use super::ui::{app_shell, org_field};
 use crate::errors_data::{dead_letters, project_overview, recent_issues, retry_alert};
 use crate::models::errors::{DeadLetterRow, FeedRow, ProjectOverviewRow, thousands};
 use topcoat::icon::icon;
@@ -38,11 +38,16 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div>
                 <h1 class="text-2xl font-semibold mb-6">"Dashboard"</h1>
                 if rows.is_empty() {
-                    first_run()
+                    if user.org.manages() {
+                        first_run()
+                    } else {
+                        <p class="text-muted">
+                            "An owner or admin can add the first project."
+                        </p>
+                    }
                 } else {
                     totals(rows: &rows)
-                    // Alerts nobody received come first: the channel is broken, and no alert
-                    // can say so. Only rendered when there are any.
+                    // A failed channel cannot report its own outage.
                     if !letters.is_empty() {
                         <section class="mb-6">
                             <h2
@@ -51,7 +56,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                                 "Undeliverable alerts"
                             </h2>
                             <p class="text-xs text-muted mb-2">
-                                "Delivery gave up on these, so nobody was told. Fix the channel, then retry."
+                                "At least one channel failed. Fix the channel, then retry."
                             </p>
                             <div class="flex flex-col gap-2">
                                 for row in &letters {
@@ -118,14 +123,32 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 }
 
 #[derive(Deserialize)]
+struct Switch {
+    org: i64,
+}
+
+#[route(POST "./switch")]
+async fn switch_org(cx: &Cx, Form(form): Form<Switch>) -> Result<SeeOther> {
+    let user = require_user(cx).await?;
+    if !user.orgs.iter().any(|o| o.id == form.org) {
+        return Err(topcoat::router::error::forbidden().into());
+    }
+    super::ctx::session(cx)
+        .insert(super::ctx::ACTIVE_ORG, form.org)
+        .await?;
+    Ok(topcoat::router::error::see_other("/dashboard"))
+}
+
+#[derive(Deserialize)]
 struct Retry {
+    org: i64,
     id: i64,
 }
 
 /// Puts a dead-lettered alert back in the queue.
 #[route(POST "./retry")]
 async fn retry(cx: &Cx, Form(form): Form<Retry>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
     let outcome = retry_alert(user, form.id).await.map(|retried| {
         if retried {
             "Alert queued again".to_string()
@@ -242,6 +265,7 @@ async fn dead_letter_card(cx: &Cx, row: &DeadLetterRow) -> Result<impl View> {
                     <div class="text-xs text-muted">(gave_up)</div>
                 </div>
                 <form method="post" action="/dashboard/retry" class="shrink-0">
+                    org_field()
                     <input type="hidden" name="id" value=(row.id.to_string())>
                     <button type="submit" class="btn btn-sm btn-outline btn-error">
                         "Retry"

@@ -23,13 +23,14 @@
 //!   `THERMITE_RETENTION_DAYS`, so a recurrence older than the window is invisible. Fixes are
 //!   graded in the days after they ship, which is well inside it.
 
+use super::OrgId;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::state::ThermiteState;
 
 /// What production says about one proposed fix.
@@ -110,31 +111,34 @@ struct Row {
 
 /// `GET /api/v1/fixes` — every proposed fix, graded.
 pub async fn list(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Query(query): Query<FixQuery>,
 ) -> AppResult<Json<FixRecord>> {
-    Ok(Json(record(&state.db, None, query.limit).await?))
+    Ok(Json(record(&state.db, org, None, query.limit).await?))
 }
 
 /// `GET /api/v1/projects/{slug}/fixes` — the same, for one project.
 pub async fn project(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(slug): Path<String>,
     Query(query): Query<FixQuery>,
 ) -> AppResult<Json<FixRecord>> {
-    Ok(Json(record(&state.db, Some(&slug), query.limit).await?))
+    Ok(Json(
+        record(&state.db, org, Some(&slug), query.limit).await?,
+    ))
 }
 
 /// Shared with the MCP `fix_record` tool.
-pub async fn record(db: &PgPool, slug: Option<&str>, limit: Option<i64>) -> AppResult<FixRecord> {
+pub async fn record(
+    db: &PgPool,
+    org: OrgId,
+    slug: Option<&str>,
+    limit: Option<i64>,
+) -> AppResult<FixRecord> {
     if let Some(slug) = slug {
-        let exists: Option<(i64,)> = sqlx::query_as("select id from projects where slug = $1")
-            .bind(slug)
-            .fetch_optional(db)
-            .await?;
-        if exists.is_none() {
-            return Err(AppError::NotFound);
-        }
+        org.project(db, slug).await?;
     }
 
     let limit = limit.unwrap_or(MAX_LIMIT).clamp(1, MAX_LIMIT);
@@ -167,13 +171,14 @@ pub async fn record(db: &PgPool, slug: Option<&str>, limit: Option<i64>) -> AppR
            from issue_analyses a
            join issues   i on i.id = a.issue_id
            join projects p on p.id = i.project_id
-          where a.fix_url is not null
+          where p.org_id = $3 and a.fix_url is not null
             and ($1::text is null or p.slug = $1)
           order by a.created_at desc
           limit $2",
     )
     .bind(slug)
     .bind(limit)
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 

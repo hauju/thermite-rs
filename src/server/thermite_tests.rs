@@ -38,6 +38,7 @@ async fn serve_with_tiny_quota(pool: PgPool) -> String {
     let mut state = test_state(Database::from_pool(pool));
     let config = thermite_core::Config {
         base_url: "http://localhost:8099".into(),
+        demo_project: None,
         max_envelope_bytes: 20 * 1024 * 1024,
         rate_limit_per_minute: Some(1),
         scrub_fields: thermite_core::protocol::scrub::ScrubList::new([]),
@@ -48,7 +49,7 @@ async fn serve_with_tiny_quota(pool: PgPool) -> String {
 
 async fn create_project(pool: &PgPool, slug: &str) -> i64 {
     let id: i64 = sqlx::query_scalar(
-        "insert into projects (slug, name, public_key) values ($1, $1, $2) returning id",
+        "insert into projects (org_id, slug, name, public_key) values (1, $1, $1, $2) returning id",
     )
     .bind(slug)
     .bind(PUBLIC_KEY)

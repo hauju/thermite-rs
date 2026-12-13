@@ -15,14 +15,21 @@ use tower::ServiceExt;
 /// The routers under test, assembled the way the application mounts them — minus the
 /// application's authentication, which lives in the app crate and is tested there.
 fn router(state: ThermiteState) -> axum::Router {
-    thermite_core::ingest_routes(state.clone()).merge(thermite_core::api_routes(state))
+    thermite_core::ingest_routes(state.clone()).merge(
+        thermite_core::api_routes(state)
+            .layer(axum::Extension(ORG))
+            .layer(axum::Extension(thermite_core::api::projects::ViewRouting)),
+    )
 }
+
+pub const ORG: thermite_core::api::OrgId = thermite_core::api::OrgId(1);
 
 pub const PUBLIC_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 pub fn config() -> Config {
     Config {
         base_url: "http://localhost:9000".into(),
+        demo_project: None,
         max_envelope_bytes: 20 * 1024 * 1024,
         rate_limit_per_minute: None,
         scrub_fields: ScrubList::new([]),
@@ -39,7 +46,7 @@ pub fn state(db: PgPool) -> ThermiteState {
 /// so the fixture seeds the key row too.
 pub async fn create_project(db: &PgPool, slug: &str, public_key: &str) -> i64 {
     let id: i64 = sqlx::query_scalar(
-        "insert into projects (slug, name, public_key) values ($1, $1, $2) returning id",
+        "insert into projects (org_id, slug, name, public_key) values (1, $1, $1, $2) returning id",
     )
     .bind(slug)
     .bind(public_key)

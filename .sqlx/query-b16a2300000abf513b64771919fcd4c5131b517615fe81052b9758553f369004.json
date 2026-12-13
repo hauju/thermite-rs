@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE api_keys SET revoked_at = NOW() FROM organization_members m WHERE api_keys.id = $1 AND api_keys.org_id = $3\n           AND m.org_id = $3 AND m.user_id = $2 AND (api_keys.user_id = $2 OR m.role IN ('owner','admin'))\n           AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b16a2300000abf513b64771919fcd4c5131b517615fe81052b9758553f369004"
+}

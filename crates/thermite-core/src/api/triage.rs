@@ -7,6 +7,7 @@
 //! stays invisible until the lease expires, and an agent that dies mid-diagnosis releases its work
 //! automatically instead of stranding it.
 
+use super::OrgId;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
@@ -98,12 +99,14 @@ fn validate_kind(kind: Option<&str>) -> AppResult<()> {
 
 /// Read-only view of what is waiting. Changes nothing — use `claim` to actually take work.
 pub async fn pending(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Query(query): Query<PendingQuery>,
 ) -> AppResult<Json<Vec<TriageItem>>> {
     Ok(Json(
         pending_items(
             &state.db,
+            org,
             query.project.as_deref(),
             query.kind.as_deref(),
             query.level.as_deref(),
@@ -116,19 +119,23 @@ pub async fn pending(
 /// Shared with the MCP `pending_triage` tool.
 pub async fn pending_items(
     db: &PgPool,
+    org: OrgId,
     project: Option<&str>,
     kind: Option<&str>,
     level: Option<&str>,
     limit: Option<i64>,
 ) -> AppResult<Vec<TriageItem>> {
     validate_kind(kind)?;
+    if let Some(slug) = project {
+        org.project(db, slug).await?;
+    }
 
     let items: Vec<TriageItem> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {TRIAGE_COLUMNS}
            from notifications n
            join issues   i on i.id = n.issue_id
            join projects p on p.id = n.project_id
-          where n.acked_at is null
+          where n.acked_at is null and p.org_id = $5
             and (n.lease_until is null or n.lease_until < now())
             and ($1::text is null or p.slug = $1)
             and ($2::text is null or n.kind = $2)
@@ -140,6 +147,7 @@ pub async fn pending_items(
     .bind(kind)
     .bind(level)
     .bind(page_size(limit))
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 
@@ -169,14 +177,19 @@ pub struct ClaimRequest {
 /// `for update skip locked` is what makes this safe to call from several agents at once: each
 /// transaction takes a disjoint set rather than blocking on the same rows.
 pub async fn claim(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Json(request): Json<ClaimRequest>,
 ) -> AppResult<Json<Vec<TriageItem>>> {
-    Ok(Json(claim_items(&state.db, request).await?))
+    Ok(Json(claim_items(&state.db, org, request).await?))
 }
 
 /// Shared with the MCP `claim_triage` tool.
-pub async fn claim_items(db: &PgPool, request: ClaimRequest) -> AppResult<Vec<TriageItem>> {
+pub async fn claim_items(
+    db: &PgPool,
+    org: OrgId,
+    request: ClaimRequest,
+) -> AppResult<Vec<TriageItem>> {
     validate_kind(request.kind.as_deref())?;
 
     let lease_seconds = request
@@ -195,7 +208,7 @@ pub async fn claim_items(db: &PgPool, request: ClaimRequest) -> AppResult<Vec<Tr
                       from notifications n
                       join issues i on i.id = n.issue_id
                       join projects p on p.id = n.project_id
-                     where n.acked_at is null
+                     where n.acked_at is null and p.org_id = $7
                        and (n.lease_until is null or n.lease_until < now())
                        and ($1::text is null or p.slug = $1)
                        and ($2::text is null or n.kind = $2)
@@ -218,6 +231,7 @@ pub async fn claim_items(db: &PgPool, request: ClaimRequest) -> AppResult<Vec<Tr
     .bind(page_size(request.limit))
     .bind(&request.claimed_by)
     .bind(lease_seconds as f64)
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 
@@ -233,21 +247,23 @@ pub struct AckResponse {
 /// Marks a notification done. Idempotent: acking twice returns the original timestamp rather than
 /// failing, because an agent that crashes after acking will retry.
 pub async fn ack(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(id): Path<i64>,
 ) -> AppResult<Json<AckResponse>> {
-    Ok(Json(ack_item(&state.db, id).await?))
+    Ok(Json(ack_item(&state.db, org, id).await?))
 }
 
 /// Shared with the MCP `ack_triage` tool.
-pub async fn ack_item(db: &PgPool, id: i64) -> AppResult<AckResponse> {
+pub async fn ack_item(db: &PgPool, org: OrgId, id: i64) -> AppResult<AckResponse> {
     let row: Option<(i64, DateTime<Utc>)> = sqlx::query_as(
         "update notifications
             set acked_at = coalesce(acked_at, now())
-          where id = $1
+          where id = $1 and project_id in (select id from projects where org_id = $2)
           returning id, acked_at",
     )
     .bind(id)
+    .bind(org.0)
     .fetch_optional(db)
     .await?;
 
@@ -259,6 +275,7 @@ pub async fn ack_item(db: &PgPool, id: i64) -> AppResult<AckResponse> {
 
 /// Releases a claim without acking, so another agent can pick the work up immediately.
 pub async fn release(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(id): Path<i64>,
 ) -> AppResult<Json<TriageItem>> {
@@ -266,7 +283,7 @@ pub async fn release(
         "with released as (
              update notifications
                 set claimed_at = null, claimed_by = null, lease_until = null
-              where id = $1 and acked_at is null
+              where id = $1 and project_id in (select id from projects where org_id = $2) and acked_at is null
              returning *
          )
          select {TRIAGE_COLUMNS}
@@ -274,7 +291,7 @@ pub async fn release(
            join issues   i on i.id = n.issue_id
            join projects p on p.id = n.project_id"
     )))
-    .bind(id)
+    .bind(id).bind(org.0)
     .fetch_optional(&state.db)
     .await?;
 

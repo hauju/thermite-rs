@@ -8,6 +8,7 @@ use super::*;
 
 fn alert() -> Alert {
     Alert {
+        org_id: 1,
         id: 1,
         kind: "new_issue".into(),
         created_at: Utc::now(),
@@ -62,8 +63,16 @@ async fn seed_alert_for(pool: &PgPool, slug: &str) -> i64 {
         .await
         .unwrap();
 
+    sqlx::query(
+        "WITH account AS (INSERT INTO users(sub,email) VALUES ('operator','owner@example.test')
+         ON CONFLICT DO NOTHING RETURNING id)
+         INSERT INTO organization_members SELECT 1,id,'owner' FROM account",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     let project_id: i64 = sqlx::query_scalar(
-        "insert into projects (slug, name, public_key) values ($1, $1, $1) returning id",
+        "insert into projects (org_id, slug, name, public_key) values (1, $1, $1, $1) returning id",
     )
     .bind(slug)
     .fetch_one(pool)
@@ -131,7 +140,7 @@ async fn webhook_receiver() -> (String, tokio::sync::mpsc::UnboundedReceiver<Val
 }
 
 #[sqlx::test]
-async fn a_project_override_routes_its_alerts_away_from_the_global_webhook(pool: PgPool) {
+async fn blocked_instance_project_webhook_never_falls_back_to_the_global_webhook(pool: PgPool) {
     let (global_url, mut global_rx) = webhook_receiver().await;
     let (project_url, mut project_rx) = webhook_receiver().await;
 
@@ -145,20 +154,18 @@ async fn a_project_override_routes_its_alerts_away_from_the_global_webhook(pool:
         .unwrap();
 
     let sink = webhook_sink(global_url);
-    assert_eq!(tick(&pool, &sink).await.unwrap(), 2);
+    assert_eq!(tick(&pool, &sink).await.unwrap(), 1);
 
-    let to_project = project_rx.recv().await.unwrap();
-    assert_eq!(to_project["project"], "routed");
     let to_global = global_rx.recv().await.unwrap();
     assert_eq!(to_global["project"], "plain");
 
-    // Routing, not fan-out: each receiver saw exactly its own alert.
+    // Only the operator's environment webhook may reach loopback.
     assert!(project_rx.try_recv().is_err());
     assert!(global_rx.try_recv().is_err());
 }
 
 #[sqlx::test]
-async fn a_project_override_works_with_no_global_channel_at_all(pool: PgPool) {
+async fn a_blocked_project_override_stays_pending_without_a_global_channel(pool: PgPool) {
     let (project_url, mut project_rx) = webhook_receiver().await;
 
     seed_alert_for(&pool, "routed").await;
@@ -179,8 +186,13 @@ async fn a_project_override_works_with_no_global_channel_at_all(pool: PgPool) {
     };
     assert!(!sink.globally_configured());
 
-    assert_eq!(tick(&pool, &sink).await.unwrap(), 1);
-    assert_eq!(project_rx.recv().await.unwrap()["project"], "routed");
+    assert_eq!(tick(&pool, &sink).await.unwrap(), 0);
+    assert!(project_rx.try_recv().is_err());
+    let attempts: i32 = sqlx::query_scalar("SELECT alert_attempts FROM notifications")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 1);
 }
 
 #[sqlx::test]
@@ -312,4 +324,215 @@ async fn a_healthy_channel_is_not_re_sent_while_its_sibling_fails(pool: PgPool) 
     let email_removed = webhook_sink(format!("http://{addr}/hook"));
     assert_eq!(tick(&pool, &email_removed).await.unwrap(), 1);
     assert!(rx.try_recv().is_err(), "the webhook already had this alert");
+}
+
+#[sqlx::test]
+async fn memberless_orgs_skip_claim_and_in_flight_delivery(pool: PgPool) {
+    let (url, mut rx) = webhook_receiver().await;
+    let sink = webhook_sink(url);
+    seed_alert(&pool).await;
+    let claimed = thermite_core::alerts::claim(&pool, 1, true).await.unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM organization_members;
+         UPDATE notifications SET alert_lease_until=NULL;
+         UPDATE projects SET alert_email='visitor@example.test', alert_webhook='https://visitor.test'"
+    ).execute(&pool).await.unwrap();
+    assert!(sink.deliver(&pool, &claimed[0]).await.unwrap().is_none());
+    assert!(rx.try_recv().is_err());
+    assert!(
+        thermite_core::alerts::claim(&pool, 1, true)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(tick(&pool, &sink).await.unwrap(), 0);
+    let attempts: i32 = sqlx::query_scalar("SELECT alert_attempts FROM notifications")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+}
+
+#[sqlx::test]
+async fn global_channels_never_receive_another_orgs_alerts(pool: PgPool) {
+    let (url, mut rx) = webhook_receiver().await;
+    let sink = webhook_sink(url);
+    seed_alert_for(&pool, "private").await;
+    sqlx::query(
+        "WITH team AS (INSERT INTO organizations(slug) VALUES ('team') RETURNING id),
+        member AS (INSERT INTO organization_members SELECT team.id,users.id,'owner' FROM team, users)
+        UPDATE projects SET org_id=team.id FROM team",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tick(&pool, &sink).await.unwrap(), 0);
+    // An override for one channel must not enable global fallback for the other.
+    sqlx::query("UPDATE projects SET alert_email='team@example.test'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    tick(&pool, &sink).await.unwrap();
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn public_addresses_exclude_local_and_special_networks_including_mapped_ipv4() {
+    for ip in [
+        "0.0.0.0",
+        "0.0.0.1",
+        "127.0.0.1",
+        "127.9.8.7",
+        "10.1.2.3",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.0.0.0",
+        "192.0.0.9",
+        "192.0.0.255",
+        "192.0.2.1",
+        "192.31.196.1",
+        "192.52.193.1",
+        "192.88.99.2",
+        "192.175.48.1",
+        "198.19.255.255",
+        "198.51.100.1",
+        "203.0.113.1",
+        "240.0.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "100.127.255.255",
+        "224.1.1.1",
+        "255.255.255.255",
+    ] {
+        let v4: std::net::Ipv4Addr = ip.parse().unwrap();
+        assert!(!public_address(v4.into()), "{ip}");
+        assert!(!public_address(v4.to_ipv6_mapped().into()), "{ip}");
+    }
+    for ip in [
+        "::",
+        "::1",
+        "fe80::1",
+        "febf::1",
+        "fc00::1",
+        "fd12::1",
+        "ff02::1",
+        "64:ff9b::a00:1",
+        "64:ff9b:1::1",
+        "100:0:0:1::1",
+        "2001::1",
+        "2001:20::1",
+        "2001:2f::1",
+        "2001:1ff::1",
+        "2001:db8::1",
+        "2002::1",
+        "2620:4f:8000::1",
+        "3fff:fff::1",
+        "5f00::1",
+    ] {
+        assert!(!public_address(ip.parse().unwrap()), "{ip}");
+    }
+    for ip in [
+        "1.1.1.1",
+        "192.0.1.1",
+        "2001:200::1",
+        "2620:4f:8001::1",
+        "3fff:1000::1",
+        "100.63.255.255",
+        "100.128.0.0",
+        "::ffff:8.8.8.8",
+        "2606:4700:4700::1111",
+    ] {
+        assert!(public_address(ip.parse().unwrap()), "{ip}");
+    }
+}
+
+#[tokio::test]
+async fn delivery_rechecks_the_scheme_and_both_dns_and_literal_hosts() {
+    for url in [
+        "http://1.1.1.1/hook",
+        "https://localhost/hook",
+        "https://127.1/",
+        "https://[::1]:8080/",
+        "https://[::ffff:10.1.1.1]/",
+    ] {
+        assert!(public_webhook(url).await.is_none(), "{url}");
+    }
+    assert!(public_webhook("https://1.1.1.1:8443/hook").await.is_some());
+}
+
+#[sqlx::test]
+async fn mail_quota_counts_recipients_across_projects_and_leaves_webhooks_running(pool: PgPool) {
+    use crate::server::{db::Database, test_support::test_state};
+    let (url, mut rx) = webhook_receiver().await;
+    let mut sink = Sink::build(&test_state(Database::from_pool(pool.clone())));
+    sink.global_webhook = Some(url);
+    let db = Database::from_pool(pool.clone());
+    let owner = crate::server::test_support::seed_user(&db, "owner").await;
+    sqlx::query("INSERT INTO organization_members VALUES (1,$1,'owner')")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(reserve_mail(&pool, 1, 59).await.unwrap());
+    let mut a = alert();
+    a.project_alert_email = Some("one@example.test,two@example.test".into());
+    let result = sink.deliver(&pool, &a).await.unwrap().unwrap();
+    assert_eq!(result.email, Some(false));
+    assert_eq!(result.webhook, Some(true));
+    assert!(rx.try_recv().is_ok());
+    let count: i32 = sqlx::query_scalar("SELECT count FROM rate_limits WHERE key='alert-mail:1'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 59);
+    assert!(reserve_mail(&pool, 1, 1).await.unwrap());
+    assert!(!reserve_mail(&pool, 1, 1).await.unwrap());
+}
+
+#[sqlx::test]
+async fn mail_budget_follows_the_owner_across_teams_and_personal_projects(pool: PgPool) {
+    use crate::server::{db::Database, org, test_support::seed_user};
+    let db = Database::from_pool(pool.clone());
+    let alice = seed_user(&db, "alice").await;
+    let bob = seed_user(&db, "bob").await;
+    let personal = org::memberships(&db, alice).await.unwrap()[0].id;
+    let team = org::create(&db, alice, "team").await.unwrap();
+    let other = org::create(&db, bob, "other").await.unwrap();
+    assert!(reserve_mail(&pool, personal, 59).await.unwrap());
+    assert!(!reserve_mail(&pool, team, 2).await.unwrap());
+    assert!(reserve_mail(&pool, team, 1).await.unwrap());
+    // A transfer changes which owner pays, but cannot reset the team's
+    // own budget. A failed reservation must not consume either budget.
+    let orgs = org::memberships(&db, alice).await.unwrap();
+    let from = org::resolve(&orgs, Some(team)).unwrap();
+    let invite = org::create_invite(&db, from, "bob@example.test", "member")
+        .await
+        .unwrap();
+    org::accept_invite(&db, bob, &invite).await.unwrap();
+    org::change_member(&db, from, bob, org::Action::Transfer)
+        .await
+        .unwrap();
+    assert!(!reserve_mail(&pool, team, 1).await.unwrap());
+    let orgs = org::memberships(&db, bob).await.unwrap();
+    let target = org::resolve(&orgs, Some(team)).unwrap();
+    let transfer = crate::server::test_support::pending_transfer(&db, target).await;
+    org::decide_transfer(&db, target, transfer, org::TransferDecision::Accept)
+        .await
+        .unwrap();
+    assert!(!reserve_mail(&pool, team, 60).await.unwrap());
+    assert!(reserve_mail(&pool, team, 59).await.unwrap());
+    assert!(reserve_mail(&pool, other, 1).await.unwrap());
+    assert!(!reserve_mail(&pool, other, 1).await.unwrap());
+}
+
+#[sqlx::test]
+async fn only_ownerless_instance_mail_can_use_just_the_org_budget(pool: PgPool) {
+    assert!(reserve_mail(&pool, 1, 60).await.unwrap());
+    assert!(!reserve_mail(&pool, 1, 1).await.unwrap());
+    let team = sqlx::query_scalar("INSERT INTO organizations(slug) VALUES ('team') RETURNING id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(reserve_mail(&pool, team, 1).await.is_err());
 }

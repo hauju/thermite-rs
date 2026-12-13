@@ -45,6 +45,7 @@ pub struct OAuthCodeEntity {
     pub redirect_uri: String,
     pub code_challenge: String,
     pub user_id: Uuid,
+    pub org_ids: Vec<i64>,
     pub scope: String,
     pub expires_at: DateTime<Utc>,
 }
@@ -94,25 +95,23 @@ pub async fn find_client(
     Ok(row)
 }
 
-/// Whether this user has approved this client before.
+/// Organizations in which this user has approved this client before.
 ///
 /// Drives the "first time" warning on the consent page: with open client registration, a
 /// look-alike client name is free, so "you have never approved this before" is the signal that
 /// actually distinguishes an attacker's client from the one the user already uses.
-pub async fn has_approved_before(
+pub async fn approved_orgs(
     db: &Database,
     user_id: Uuid,
     client_id: &str,
-) -> Result<bool, AppError> {
-    let existing = sqlx::query_scalar!(
-        "SELECT client_id FROM oauth_client_approvals WHERE user_id = $1 AND client_id = $2",
+) -> Result<Vec<i64>, AppError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT org_id FROM oauth_client_approvals WHERE user_id = $1 AND client_id = $2",
         user_id,
-        client_id,
+        client_id
     )
-    .fetch_optional(&db.pool)
-    .await?;
-
-    Ok(existing.is_some())
+    .fetch_all(&db.pool)
+    .await?)
 }
 
 /// Records that a user approved a client. Keeps the first approval's timestamp, so a client stays
@@ -121,12 +120,14 @@ pub async fn record_approval(
     db: &Database,
     user_id: Uuid,
     client_id: &str,
+    orgs: &[i64],
 ) -> Result<(), AppError> {
     sqlx::query!(
-        "INSERT INTO oauth_client_approvals (user_id, client_id) VALUES ($1, $2)
-         ON CONFLICT (user_id, client_id) DO NOTHING",
+        "INSERT INTO oauth_client_approvals (user_id, client_id,org_id)
+         SELECT $1,$2,unnest($3::bigint[]) ON CONFLICT DO NOTHING",
         user_id,
         client_id,
+        orgs
     )
     .execute(&db.pool)
     .await?;
@@ -146,6 +147,7 @@ pub struct NewAuthorizationCode<'a> {
     pub redirect_uri: &'a str,
     pub code_challenge: &'a str,
     pub user_id: Uuid,
+    pub org_ids: &'a [i64],
     pub scope: &'a str,
     /// How long the code stays valid; applied against the database clock.
     pub ttl_seconds: f64,
@@ -162,8 +164,8 @@ pub async fn insert_code(db: &Database, new: NewAuthorizationCode<'_>) -> Result
 
     sqlx::query!(
         "INSERT INTO oauth_codes \
-         (id, code, client_id, redirect_uri, code_challenge, user_id, scope, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + make_interval(secs => $8::float8))",
+         (id, code, client_id, redirect_uri, code_challenge, user_id, scope, org_ids, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW() + make_interval(secs => $9::float8))",
         new.id,
         new.code,
         new.client_id,
@@ -171,6 +173,7 @@ pub async fn insert_code(db: &Database, new: NewAuthorizationCode<'_>) -> Result
         new.code_challenge,
         new.user_id,
         new.scope,
+        new.org_ids,
         new.ttl_seconds,
     )
     .execute(&db.pool)
@@ -184,7 +187,7 @@ pub async fn take_code(db: &Database, code: &str) -> Result<Option<OAuthCodeEnti
     let row = sqlx::query_as!(
         OAuthCodeEntity,
         r#"DELETE FROM oauth_codes WHERE code = $1
-           RETURNING id, code, client_id, redirect_uri, code_challenge, user_id, scope,
+           RETURNING id, code, client_id, redirect_uri, code_challenge, user_id, scope, org_ids,
                      expires_at as "expires_at: Ts""#,
         code
     )
@@ -257,6 +260,7 @@ mod tests {
                 redirect_uri: "http://cb",
                 code_challenge: "challenge",
                 user_id: user,
+                org_ids: &[1],
                 scope: "mcp",
                 ttl_seconds: 60.0,
             },
@@ -286,6 +290,7 @@ mod tests {
                 redirect_uri: "http://cb",
                 code_challenge: "challenge",
                 user_id: user,
+                org_ids: &[1],
                 scope: "mcp",
                 ttl_seconds: 60.0,
             },
@@ -318,6 +323,7 @@ mod tests {
                 redirect_uri: "http://cb",
                 code_challenge: "ch",
                 user_id: user,
+                org_ids: &[1],
                 scope: "mcp",
                 ttl_seconds: -1.0,
             },
@@ -333,6 +339,7 @@ mod tests {
                 redirect_uri: "http://cb",
                 code_challenge: "ch",
                 user_id: user,
+                org_ids: &[1],
                 scope: "mcp",
                 ttl_seconds: 60.0,
             },
@@ -365,6 +372,7 @@ mod tests {
                 redirect_uri: "http://cb",
                 code_challenge: "ch",
                 user_id: user,
+                org_ids: &[1],
                 scope: "mcp",
                 ttl_seconds: 60.0,
             },
@@ -372,6 +380,13 @@ mod tests {
         .await
         .unwrap();
 
+        // The personal org cannot outlive its owner. Remove this empty
+        // fixture first, leaving the OAuth code for the user FK to cascade.
+        sqlx::query("DELETE FROM organizations WHERE personal_for = $1")
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(user)
             .execute(&db.pool)
@@ -388,24 +403,47 @@ mod tests {
         let user = seed_user(&db, "op").await;
         let other = seed_user(&db, "other").await;
 
-        // Unknown until approved — which is what the consent page warns on.
-        assert!(!has_approved_before(&db, user, "mcp_abc").await.unwrap());
+        let org = crate::server::org::memberships(&db, user).await.unwrap()[0].id;
 
-        record_approval(&db, user, "mcp_abc").await.unwrap();
-        assert!(has_approved_before(&db, user, "mcp_abc").await.unwrap());
+        // Unknown until approved — which is what the consent page warns on.
+        assert!(
+            !approved_orgs(&db, user, "mcp_abc")
+                .await
+                .unwrap()
+                .contains(&org)
+        );
+
+        record_approval(&db, user, "mcp_abc", &[org]).await.unwrap();
+        assert!(
+            approved_orgs(&db, user, "mcp_abc")
+                .await
+                .unwrap()
+                .contains(&org)
+        );
 
         // A look-alike registering a *different* client id is still flagged, which is the whole
         // point: the attack turns on the display name, not the id.
         assert!(
-            !has_approved_before(&db, user, "mcp_lookalike")
+            approved_orgs(&db, user, "mcp_lookalike")
                 .await
                 .unwrap()
+                .is_empty()
         );
         // And one operator's approval says nothing about another's.
-        assert!(!has_approved_before(&db, other, "mcp_abc").await.unwrap());
+        assert!(
+            approved_orgs(&db, other, "mcp_abc")
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // Re-approving is idempotent rather than an error.
-        record_approval(&db, user, "mcp_abc").await.unwrap();
-        assert!(has_approved_before(&db, user, "mcp_abc").await.unwrap());
+        record_approval(&db, user, "mcp_abc", &[org]).await.unwrap();
+        assert!(
+            approved_orgs(&db, user, "mcp_abc")
+                .await
+                .unwrap()
+                .contains(&org)
+        );
     }
 }

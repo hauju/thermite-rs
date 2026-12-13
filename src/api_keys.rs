@@ -1,4 +1,4 @@
-//! API key management: mint, list and revoke `oat_` keys, always the signed-in user's own.
+//! API key management: mint, list and revoke `oat_` keys, scoped to the current organization.
 //! The plaintext token is returned once and shown to the user; only its hash is stored.
 
 use crate::models::AppError;
@@ -12,8 +12,26 @@ fn user_id(data: &LoggedInData) -> Result<uuid::Uuid, AppError> {
 }
 
 pub async fn list_api_keys(data: &LoggedInData) -> Result<Vec<ApiKeyInfo>, AppError> {
-    let keys = crate::server::api_key::list(&AppState::global().db, user_id(data)?).await?;
-    Ok(keys.into_iter().map(ApiKeyInfo::from).collect())
+    let user = user_id(data)?;
+    let db = &AppState::global().db;
+    let keys = crate::server::api_key::list(db, user, data.org.id).await?;
+    let reaches = crate::server::api_key::also_reaches(db, user, data.org.id).await?;
+    Ok(keys
+        .into_iter()
+        .map(|key| {
+            let own = key.user_id == user;
+            let id = key.id;
+            let mut info = ApiKeyInfo::from(key);
+            info.also_reaches = data
+                .orgs
+                .iter()
+                .filter(|org| reaches.contains(&(id, org.id)))
+                .map(|org| org.slug.clone())
+                .collect();
+            info.can_extend &= own && data.orgs.len() > info.also_reaches.len() + 1;
+            info
+        })
+        .collect())
 }
 
 pub async fn create_api_key(data: &LoggedInData, name: &str) -> Result<NewApiKey, AppError> {
@@ -24,7 +42,8 @@ pub async fn create_api_key(data: &LoggedInData, name: &str) -> Result<NewApiKey
         ));
     }
     let (token, entity) =
-        crate::server::api_key::create(&AppState::global().db, user_id(data)?, name).await?;
+        crate::server::api_key::create(&AppState::global().db, user_id(data)?, data.org.id, name)
+            .await?;
     Ok(NewApiKey {
         token,
         info: entity.into(),
@@ -34,6 +53,10 @@ pub async fn create_api_key(data: &LoggedInData, name: &str) -> Result<NewApiKey
 pub async fn revoke_api_key(data: &LoggedInData, id: &str) -> Result<(), AppError> {
     let key_id = uuid::Uuid::parse_str(id)
         .map_err(|e| AppError::Validation(format!("invalid key id: {e}")))?;
-    crate::server::api_key::revoke(&AppState::global().db, user_id(data)?, key_id).await?;
+    if !crate::server::api_key::revoke(&AppState::global().db, user_id(data)?, data.org.id, key_id)
+        .await?
+    {
+        return Err(AppError::NotFound);
+    }
     Ok(())
 }

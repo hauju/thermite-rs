@@ -6,11 +6,8 @@
 //! it exists to blunt floods, not to be exact — but not for the endpoints that
 //! guard credentials and token issuance.
 //!
-//! This limiter keeps the counter in the database instead, so all replicas
-//! share one quota. It uses a fixed window (not a sliding one): a caller can
-//! burst up to `2 × limit` across a window boundary. That is a deliberate
-//! trade for a single indexed upsert per request, and it is only applied to
-//! low-volume routes.
+//! Auth and API traffic use one fixed-window upsert. Organization, invitation
+//! and mail quotas reserve exact rolling-hour batches in the caller's transaction.
 
 use std::time::Duration;
 
@@ -61,7 +58,7 @@ impl SharedRateLimiter {
         let count = sqlx::query_scalar!(
             "INSERT INTO rate_limits (key, window_start, count) \
              VALUES ($1, to_timestamp(floor(extract(epoch from now()) / $2::float8) * $2::float8), 1) \
-             ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limits.count + 1 \
+             ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limits.count + excluded.count \
              RETURNING count",
             scoped,
             self.window_secs,
@@ -73,11 +70,36 @@ impl SharedRateLimiter {
     }
 }
 
-/// Delete elapsed windows periodically so the table stays small.
-///
-/// Rows are only read for the window they belong to, so anything older than a
-/// few minutes is dead weight; an hour of slack keeps the sweep well clear of
-/// in-flight windows.
+/// Reserve a batch in the last rolling hour. Serialize by key before taking
+/// the sum so the next statement sees the previous writer's commit. Each
+/// successful reservation lives for one hour, bounded by the quota per key.
+/// Roll back the transaction if any of its reservations fails.
+pub async fn check_n(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    key: &str,
+    limit: i32,
+    amount: i32,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key)
+        .execute(&mut **tx)
+        .await?;
+    let result = sqlx::query!(
+        "INSERT INTO rate_limits (key, window_start, count)
+         SELECT $1, statement_timestamp(), $2
+         WHERE (SELECT coalesce(sum(count), 0) FROM rate_limits
+                WHERE key=$1 AND window_start > statement_timestamp() - interval '1 hour')
+               + $2::int <= $3::int
+         ON CONFLICT (key, window_start) DO UPDATE SET count = rate_limits.count + excluded.count",
+        key,
+        amount,
+        limit,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Keep the full hour needed by rolling counters.
 pub fn spawn_sweeper(pool: PgPool) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(10 * 60));
@@ -244,6 +266,22 @@ mod tests {
             allowed, 5,
             "an atomic counter must not let extra requests through"
         );
+    }
+
+    #[sqlx::test]
+    async fn rolling_batches_count_the_previous_hour_until_each_batch_expires(pool: PgPool) {
+        sqlx::query(
+            "INSERT INTO rate_limits VALUES
+            ('rolling', now() - interval '61 minutes', 5),
+            ('rolling', now() - interval '59 minutes', 4)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert!(!check_n(&mut tx, "rolling", 5, 2).await.unwrap());
+        assert!(check_n(&mut tx, "rolling", 5, 1).await.unwrap());
+        assert!(!check_n(&mut tx, "rolling", 5, 1).await.unwrap());
     }
 
     #[sqlx::test]

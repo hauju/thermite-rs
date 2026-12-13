@@ -967,9 +967,15 @@ async fn non_event_items_cost_no_quota(db: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_labeled_key_stamps_its_component_onto_the_issue(db: PgPool) {
     let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
-    let key = thermite_core::api::admin::create_project_key(&db, &config(), "demo", "worker")
-        .await
-        .expect("failed to create labeled key");
+    let key = thermite_core::api::admin::create_project_key(
+        &db,
+        common::ORG,
+        &config(),
+        "demo",
+        "worker",
+    )
+    .await
+    .expect("failed to create labeled key");
     let worker_key = thermite_core::auth::sentry_key_from_dsn(&key.dsn).unwrap();
 
     let body = envelope(
@@ -1027,9 +1033,15 @@ async fn the_default_key_stamps_no_component(db: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_explicit_sdk_component_tag_wins_over_the_key_label(db: PgPool) {
     let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
-    let key = thermite_core::api::admin::create_project_key(&db, &config(), "demo", "worker")
-        .await
-        .unwrap();
+    let key = thermite_core::api::admin::create_project_key(
+        &db,
+        common::ORG,
+        &config(),
+        "demo",
+        "worker",
+    )
+    .await
+    .unwrap();
     let worker_key = thermite_core::auth::sentry_key_from_dsn(&key.dsn).unwrap();
 
     let mut event = error_event(&"c".repeat(32), "ValueError", "boom");

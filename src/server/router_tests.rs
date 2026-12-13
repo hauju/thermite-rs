@@ -188,7 +188,8 @@ async fn the_demo_instance_serves_the_demo_card(pool: PgPool) {
 
     let plain = serve(pool.clone()).await;
     let demo = serve_with_state(pool, Router::new(), |state| {
-        state.config.demo_autologin = true;
+        state.config.demo_project = Some("public".into());
+        state.config.site_url = Some("https://thermite.rs".into());
     })
     .await;
     let card = |base: String| async move {
@@ -405,22 +406,22 @@ async fn application_pages_are_noindex_and_marketing_pages_are_not(pool: PgPool)
     assert!(pricing.headers().get("x-robots-tag").is_none());
 }
 
-/// The demo instance duplicates every marketing page, so all of it is `noindex` and it
+/// The demo instance duplicates the docs, so all of it is `noindex` and it
 /// advertises no sitemap — while still answering, so its links keep unfurling.
 #[sqlx::test]
 async fn the_demo_instance_is_noindex_everywhere(pool: PgPool) {
     let base = serve_with_state(pool, shell_routes(), |state| {
-        state.config.demo_autologin = true;
-        state.config.site = true;
+        state.config.demo_project = Some("public".into());
+        state.config.site_url = Some("https://thermite.rs".into());
     })
     .await;
-    let pricing = client()
-        .get(format!("{base}/pricing"))
+    let docs = client()
+        .get(format!("{base}/docs/getting-started/introduction"))
         .send()
         .await
         .unwrap();
-    assert_eq!(pricing.status(), 200);
-    assert_eq!(pricing.headers()["x-robots-tag"], "noindex");
+    assert_eq!(docs.status(), 200);
+    assert_eq!(docs.headers()["x-robots-tag"], "noindex");
     let robots = client()
         .get(format!("{base}/robots.txt"))
         .send()
@@ -710,10 +711,7 @@ async fn mcp_handshake(base: &str, token: &str, version: &str) -> String {
 async fn seed_key(pool: &PgPool) -> String {
     let db = Database::from_pool(pool.clone());
     let user = crate::server::test_support::seed_user(&db, "mcp").await;
-    let (token, _) = crate::server::api_key::create(&db, user, "mcp test")
-        .await
-        .unwrap();
-    token
+    crate::server::test_support::seed_api_key(&db, user).await
 }
 
 /// The server must answer with the version the *client* asked for, not its
@@ -803,7 +801,7 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
     let token = seed_key(&pool).await;
     let key = "a".repeat(32);
     let id: i64 = sqlx::query_scalar(
-        "insert into projects (slug,name,public_key) values ('crew','Crew',$1) returning id",
+        "insert into projects (org_id, slug,name,public_key) values (1, 'crew','Crew',$1) returning id",
     )
     .bind(&key)
     .fetch_one(&pool)
@@ -1114,64 +1112,6 @@ async fn discovery_traffic_does_not_consume_the_token_budget(pool: PgPool) {
     );
 }
 
-#[sqlx::test]
-async fn demo_login_does_not_exist_unless_enabled(pool: PgPool) {
-    let base = serve(pool).await;
-    let res = client().get(format!("{base}/demo")).send().await.unwrap();
-    assert_eq!(res.status(), 404);
-}
-
-#[sqlx::test]
-async fn demo_login_signs_a_visitor_in_and_returns_them_to_where_they_were(pool: PgPool) {
-    let db = pool.clone();
-    // Server functions are registered by `main`, not `build`, so a route that needs the
-    // session stands in for them.
-    let whoami = Router::new().route(
-        "/whoami",
-        axum::routing::get(|session: auth::UserSession| async move {
-            session
-                .data()
-                .map(|data| data.email)
-                .map_err(|_| axum::http::StatusCode::UNAUTHORIZED)
-        }),
-    );
-    let base = serve_with_state(pool, whoami, |state| state.config.demo_autologin = true).await;
-
-    let res = client()
-        .get(format!("{base}/demo?next=/issues/42"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 303);
-    assert_eq!(res.headers()["location"], "/issues/42");
-    let cookie = res.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
-
-    // The session is real: a request that needs one is answered as the demo user.
-    let res = client()
-        .get(format!("{base}/whoami"))
-        .header("cookie", &cookie)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200);
-    assert_eq!(res.text().await.unwrap(), "demo@thermite.rs");
-
-    // Signing in twice is the same account, not a second one.
-    let again = client().get(format!("{base}/demo")).send().await.unwrap();
-    assert_eq!(again.headers()["location"], "/dashboard");
-    let users: i64 = sqlx::query_scalar("select count(*) from users where sub = 'demo'")
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    assert_eq!(users, 1);
-}
-
 // ── Local sign-in (no identity provider) ────────────────────────────────────
 
 /// Configure a state the way an instance with only `THERMITE_ADMIN_EMAIL` +
@@ -1184,18 +1124,26 @@ fn with_admin_credential(state: &mut AppState, email: &str, password: &str) {
 }
 
 /// Only this test installs global state, since the Topcoat pages read it directly.
-#[sqlx::test]
+#[sqlx::test(migrations = false)]
 async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
-    let pages = Router::new().fallback_service(topcoat::router::tower::TowerService::new(
-        crate::web::test_router(),
-    ));
-    let base = serve_with_state(pool, pages, |state| {
-        with_admin_credential(state, "admin@example.test", "hunter2");
+    sqlx::migrate!().run_to(31, &pool).await.unwrap();
+    let pages = Router::new()
+        .route(
+            "/legacy-session",
+            axum::routing::get(org_tests::legacy_demo_session),
+        )
+        .fallback_service(topcoat::router::tower::TowerService::new(
+            crate::web::test_router(),
+        ));
+    let base = serve_with_state(pool.clone(), pages, |state| {
+        with_admin_credential(state, "alice@example.test", "hunter2");
+        state.config.demo_project = Some("public".into());
         state.config.site = true;
         state.config.waitlist = true;
         state.set_global().unwrap();
     })
     .await;
+    org_tests::upgrade_retires_demo_access(&pool, &base).await;
     let http = client();
     for path in [
         "/dashboard",
@@ -1271,14 +1219,14 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
 
     let resume = "/oauth/authorize/resume";
     auth_post("start", &cookie)
-        .json(&serde_json::json!({ "email": "admin@example.test", "redirect_url": resume }))
+        .json(&serde_json::json!({ "email": "alice@example.test", "redirect_url": resume }))
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
     let login = auth_post("password/verify", &cookie)
-        .json(&serde_json::json!({ "email": "admin@example.test", "password": "hunter2" }))
+        .json(&serde_json::json!({ "email": "alice@example.test", "password": "hunter2" }))
         .send()
         .await
         .unwrap();
@@ -1304,8 +1252,14 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
     assert_eq!(accepted["redirect_url"], resume);
     let consent = get(resume).send().await.unwrap().text().await.unwrap();
     assert!(consent.contains("/oauth/authorize/decision"));
+    assert!(
+        consent.contains("instance (owner)"),
+        "admin must claim org 1 after demo retirement"
+    );
     let signed_in = get("/login?redirect_url=/settings").send().await.unwrap();
     assert_eq!(signed_in.headers()["location"], "/settings");
+
+    org_tests::page_rest_and_mcp_cannot_read_or_change_a_foreign_project(pool, base).await;
 }
 
 /// Both `otp: false` and `password: true` matter: the page has no emailed-code branch to
@@ -1385,6 +1339,10 @@ async fn the_admin_credential_signs_in_and_creates_its_account(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(users, 1);
+    let owner: String = sqlx::query_scalar(
+        "SELECT email FROM users JOIN organization_members ON users.id=user_id WHERE org_id=1 AND role='owner'"
+    ).fetch_one(&db).await.unwrap();
+    assert_eq!(owner, "admin@example.test");
 }
 
 #[sqlx::test]
@@ -1414,3 +1372,6 @@ async fn a_wrong_password_is_refused(pool: PgPool) {
         .unwrap();
     assert_eq!(users, 0, "a refused login must not create an account");
 }
+
+#[path = "org_tests.rs"]
+mod org_tests;

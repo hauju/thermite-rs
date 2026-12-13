@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.id FROM organization_invites i JOIN users sender ON sender.id=i.invited_by\n         WHERE i.email=$1 AND i.expires_at>statement_timestamp() AND NOT sender.joined_via_invite\n           AND (SELECT coalesce(sum(count),0) FROM rate_limits WHERE key='invite-signup'\n                AND window_start > statement_timestamp() - interval '1 hour') < $2::int\n         LIMIT 1 FOR SHARE OF i",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "organization_invites",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "131c00027d3459b8d9ab187dc2fb972ae91faa088758e145627e7e34b973f355"
+}

@@ -12,6 +12,8 @@ use uuid::Uuid;
 /// Non-secret metadata about an API key, safe to send to the client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApiKeyInfo {
+    pub also_reaches: Vec<String>,
+    pub can_extend: bool,
     pub id: String,
     /// Human-friendly label, e.g. "CLI" or "Claude (MCP)".
     pub name: String,
@@ -34,6 +36,8 @@ pub struct NewApiKey {
 #[cfg(feature = "server")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyEntity {
+    pub org_id: i64,
+    pub client_id: Option<String>,
     pub id: Uuid,
 
     /// Owning user (`users.id`).
@@ -57,6 +61,8 @@ pub struct ApiKeyEntity {
 impl From<ApiKeyEntity> for ApiKeyInfo {
     fn from(e: ApiKeyEntity) -> Self {
         Self {
+            also_reaches: Vec::new(),
+            can_extend: e.client_id.is_none(),
             id: e.id.to_string(),
             name: e.name,
             prefix: e.prefix,

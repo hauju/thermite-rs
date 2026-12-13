@@ -52,15 +52,48 @@ runs itself: the unauthenticated request comes back `401` with a `WWW-Authentica
 client discovers the metadata, registers itself, and sends you to Thermite's own login and consent
 screen.
 
-The token it receives is an ordinary `oat_` key named after the client that asked for it, so it
-appears in **Settings → API keys** like any other and revoking the right one is reading rather than
-guesswork.
+Tick each organization you want to connect. Thermite issues one `oat_` token with a separate
+key entry in each selected organization. Each entry is named after the client and includes its
+client ID. Reconnect to change the organizations you authorize.
 
 <Warning>
-The consent screen names the redirect target and flags a client you have never approved before.
+The consent screen names the redirect target and marks **First use** separately for each
+organization you have yet to approve for that client.
 Read it. A connector you did not just add asking for access is the one case where a moment's
 attention matters.
 </Warning>
+
+## Working across organizations
+
+Call `whoami` to see your organization slugs and current roles. Members can read and triage
+issues. Only owners and admins can configure projects and see alert recipients and webhook
+URLs. Thermite checks membership and role on every call. Leaving a team revokes that team's
+grants permanently. Rejoining requires a new grant.
+
+Your personal organization uses a slug based on your email name, such as `alex` or `alex-2`.
+Use the exact slug from `whoami`. The dashboard's current selection has no effect on a token.
+
+For a key you created yourself, switch to its organization in the sidebar. Under **Settings →
+API keys**, choose another organization and click **Add to organization**. The secret stays
+the same. You or an organization admin can revoke the key in that organization without
+interrupting the other connections.
+
+With one organization, keep using plain project slugs. With several, name the organization
+even if only one has a matching project. For example, these calls all target `acme`.
+
+```json
+{"name":"list_issues","arguments":{"project":"acme/checkout"}}
+{"name":"claim_triage","arguments":{"organization":"acme","project":"checkout"}}
+{"name":"get_issue","arguments":{"organization":"acme","issue_id":42}}
+```
+
+Include `organization` on ID-based calls and on claims without a project. An ambiguous call
+returns an error listing the choices. Without either filter, `list_projects`, `pending_triage`
+and `fix_record` return an object keyed by organization slug. Pass `organization` to get
+one organization's usual result.
+
+REST requests with a multi-org key select one organization using the query parameter,
+for example `GET /api/v1/projects?organization=acme`.
 
 ## The triage loop
 
@@ -138,6 +171,7 @@ from someone who knows the system is worth more than another pass over the stack
 
 | Tool | What it does |
 | --- | --- |
+| `whoami` | Organizations and roles available to this connection |
 | `list_projects` | Projects with unresolved counts and 24-hour volume |
 | `create_project` | Creates a project and returns its DSN |
 | `setup_project` | Creates the project or returns the existing one, with the env var and SDK init code per language — safe to re-run |

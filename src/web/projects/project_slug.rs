@@ -31,11 +31,11 @@ use crate::models::errors::{
     IssueQuery, IssueRow, MonitorRow, ProjectStats, ProjectSummary, ReleaseHealthRow, thousands,
 };
 use crate::web::components::{level_icon, rate_chart, sparkline};
-use crate::web::ctx::{WebResultExt, done, reader, require_user, sign_in_url};
+use crate::web::ctx::{WebResultExt, done, reader, require_org, require_user, sign_in_url};
 use crate::web::login::safe_redirect;
 use crate::web::lucide;
 use crate::web::projects::dsn_row;
-use crate::web::ui::{app_shell, copy_button};
+use crate::web::ui::{app_shell, copy_button, org_field};
 
 module_param!(pub project_slug);
 
@@ -200,11 +200,14 @@ impl IssueFilters {
 pub async fn board(cx: &Cx) -> Result<impl View> {
     let slug = project_slug(cx).to_string();
     // A visitor sees the demo project's board and nothing else; everyone else signs in first.
-    let reader = reader(cx).await;
-    if reader == Reader::Anonymous && !readable_by(reader, &slug) {
+    let mut reader = reader(cx).await;
+    if reader.can_visit_demo() && readable_by(Reader::Visitor, &slug) {
+        reader = Reader::Visitor;
+    }
+    if !reader.signed_in() && !readable_by(reader, &slug) {
         return Err(redirect(sign_in_url(cx)).into());
     }
-    let can_write = reader == Reader::User;
+    let can_write = reader.signed_in();
     let query = query_params::<FilterQuery>(cx).ok();
     let filters = query.map(IssueFilters::new).unwrap_or_default();
 
@@ -223,7 +226,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
         return Ok(view! {
             app_shell(
                 title: project.name.clone(),
-                project: Some(&slug),
+                project: can_write.then_some(slug.as_str()),
                 <div>
                     header(project: &project)
                     if !recent.is_empty() {
@@ -289,7 +292,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: project.name.clone(),
-            project: Some(&slug),
+            project: can_write.then_some(slug.as_str()),
             <div>
                 header(project: &project)
                 if !recent.is_empty() {
@@ -381,6 +384,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
 /// cannot gather into a list itself, so the pairs are read as they came.
 #[derive(Default)]
 struct Bulk {
+    org: i64,
     ids: Vec<i64>,
     action: String,
     back: String,
@@ -391,6 +395,7 @@ impl Bulk {
         let mut bulk = Self::default();
         for (key, value) in pairs {
             match key.as_str() {
+                "org" => bulk.org = value.parse().unwrap_or_default(),
                 "ids" => bulk.ids.extend(value.parse::<i64>().ok()),
                 "action" => bulk.action = value,
                 "back" => bulk.back = value,
@@ -405,8 +410,8 @@ impl Bulk {
 /// statement, so an id that fails does not roll back the others.
 #[route(POST "./status")]
 async fn set_status(cx: &Cx, Form(pairs): Form<Vec<(String, String)>>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
     let form = Bulk::from_pairs(pairs);
+    let user = require_org(cx, form.org).await?;
     let slug = project_slug(cx).to_string();
     // Back to the board as it was, filters and page included; anything else is not ours to
     // send the browser to.
@@ -732,6 +737,7 @@ async fn issue_list(
         <form method="post" action=(action) class="group" data-bulk-form="">
             <input type="hidden" name="back" value=(here)>
             if can_write {
+                org_field()
                 <div
                     class="hidden group-has-checked:flex fixed inset-x-0 bottom-0 z-30 items-center gap-2 flex-wrap border-t border-base-300 bg-base-200 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-lg text-sm sm:static sm:mb-2 sm:rounded-xl sm:border sm:px-4 sm:py-2 sm:pb-2 sm:shadow-none"
                 >

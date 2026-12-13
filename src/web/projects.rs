@@ -16,7 +16,7 @@ use topcoat::{
     view::{View, ViewExt, component, view},
 };
 
-use super::ctx::{FlashKind, WebResultExt, done, flash, require_user};
+use super::ctx::{FlashKind, WebResultExt, done, flash, require_org, require_user};
 use super::lucide;
 use super::ui::{app_shell, copy_button};
 use crate::errors_data::{create_project, list_projects};
@@ -48,56 +48,65 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             <div>
                 <div class="relative mb-6">
                     <h1 class="text-2xl font-semibold pr-36">"Projects"</h1>
-                    <details open=(projects.is_empty())>
-                        <summary class="btn btn-primary btn-sm absolute right-0 top-0">
-                            icon(data: lucide::PLUS)
-                            "New project"
-                        </summary>
-                        <div
-                            class="border border-base-300 bg-base-200 rounded-xl mt-5 p-4"
-                        >
-                            <form
-                                method="post"
-                                action="/projects/new"
-                                class="flex flex-wrap gap-2"
+                    if user.org.manages() {
+                        <details open=(projects.is_empty())>
+                            <summary
+                                class="btn btn-primary btn-sm absolute right-0 top-0"
                             >
-                                <label class="flex flex-col flex-1 min-w-40">
-                                    <span class="text-xs mb-1">"Name"</span>
-                                    <input
-                                        name="name"
-                                        class="input input-sm w-full"
-                                        placeholder="Checkout API"
-                                        required=(true)
-                                        maxlength="100"
-                                    >
-                                </label>
-                                <label class="flex flex-col flex-1 min-w-40">
-                                    <span class="text-xs mb-1">"Slug"</span>
-                                    // Left blank, the slug follows the name.
-                                    <input
-                                        name="slug"
-                                        class="input input-sm w-full font-mono"
-                                        placeholder="from the name"
-                                        pattern="[A-Za-z0-9_\\-]*"
-                                        title="letters, digits, - and _"
-                                    >
-                                </label>
-                                <button
-                                    class="btn btn-sm btn-primary self-end"
-                                    type="submit"
+                                icon(data: lucide::PLUS)
+                                "New project"
+                            </summary>
+                            <div
+                                class="border border-base-300 bg-base-200 rounded-xl mt-5 p-4"
+                            >
+                                <form
+                                    method="post"
+                                    action="/projects/new"
+                                    class="flex flex-wrap gap-2"
                                 >
-                                    "Create"
-                                </button>
-                            </form>
-                        </div>
-                    </details>
+                                    <input
+                                        type="hidden"
+                                        name="org"
+                                        value=(user.org.id.to_string())
+                                    >
+                                    <label class="flex flex-col flex-1 min-w-40">
+                                        <span class="text-xs mb-1">"Name"</span>
+                                        <input
+                                            name="name"
+                                            class="input input-sm w-full"
+                                            placeholder="Checkout API"
+                                            required=(true)
+                                            maxlength="100"
+                                        >
+                                    </label>
+                                    <label class="flex flex-col flex-1 min-w-40">
+                                        <span class="text-xs mb-1">"Slug"</span>
+                                        // Left blank, the slug follows the name.
+                                        <input
+                                            name="slug"
+                                            class="input input-sm w-full font-mono"
+                                            placeholder="from the name"
+                                            pattern="[A-Za-z0-9_\\-]*"
+                                            title="letters, digits, - and _"
+                                        >
+                                    </label>
+                                    <button
+                                        class="btn btn-sm btn-primary self-end"
+                                        type="submit"
+                                    >
+                                        "Create"
+                                    </button>
+                                </form>
+                            </div>
+                        </details>
+                    }
                 </div>
                 if !projects.is_empty() {
                     <div
                         class="border border-base-300 rounded-xl divide-y divide-base-300"
                     >
                         for project in &projects {
-                            project_row(project: project)
+                            project_row(project: project, manages: user.org.manages())
                         }
                     </div>
                 }
@@ -109,6 +118,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
 
 #[derive(Deserialize)]
 struct NewProject {
+    org: i64,
     name: String,
     #[serde(default)]
     slug: String,
@@ -116,7 +126,8 @@ struct NewProject {
 
 #[route(POST "./new")]
 async fn new(cx: &Cx, Form(form): Form<NewProject>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
+    user.org.require_admin().web()?;
     let slug = match form.slug.trim() {
         "" => slugify(&form.name),
         typed => typed.to_string(),
@@ -133,7 +144,7 @@ async fn new(cx: &Cx, Form(form): Form<NewProject>) -> Result<SeeOther> {
 }
 
 #[component]
-async fn project_row(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
+async fn project_row(cx: &Cx, project: &ProjectSummary, manages: bool) -> Result<impl View> {
     let board = format!("/projects/{}", project.slug);
     let count = project.keys.len() + 1;
     Ok(view! {
@@ -148,14 +159,16 @@ async fn project_row(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
                     icon(data: lucide::COPY)
                     <span data-copy-label="">"Copy DSN"</span>
                 </button>
-                <a
-                    href=(format!("{board}/settings"))
-                    class="btn btn-sm btn-ghost btn-square"
-                    aria-label=(format!("Project settings for {}", project.name))
-                    title="Project settings"
-                >
-                    icon(data: lucide::SETTINGS)
-                </a>
+                if manages {
+                    <a
+                        href=(format!("{board}/settings"))
+                        class="btn btn-sm btn-ghost btn-square"
+                        aria-label=(format!("Project settings for {}", project.name))
+                        title="Project settings"
+                    >
+                        icon(data: lucide::SETTINGS)
+                    </a>
+                }
             </div>
             <a
                 href=(&board)

@@ -102,7 +102,13 @@ impl AuthPasskeyStore for AppAuthPasskeyStore {
         )
         .execute(&self.state.db.pool)
         .await
-        .map_err(db_err)?;
+        .map_err(|e| match e {
+            // The account can disappear between the session check and this write.
+            sqlx::Error::Database(ref err) if err.is_foreign_key_violation() => {
+                AuthError::UserNotLoggedIn
+            }
+            _ => db_err(e),
+        })?;
         Ok(())
     }
 
@@ -193,6 +199,17 @@ mod tests {
         assert!(!store.delete_passkey(&other, &found.id).await.unwrap());
         assert!(store.delete_passkey(&owner, &found.id).await.unwrap());
         assert!(store.list_passkeys(&owner).await.unwrap().is_empty());
+    }
+
+    #[sqlx::test]
+    async fn account_deleted_during_enrollment_is_signed_out(pool: PgPool) {
+        let store = AppAuthPasskeyStore::new(test_state(Database::from_pool(pool)));
+        assert!(matches!(
+            store
+                .insert_passkey(&Uuid::new_v4().to_string(), new_passkey("stale"))
+                .await,
+            Err(AuthError::UserNotLoggedIn)
+        ));
     }
 
     #[sqlx::test]

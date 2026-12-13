@@ -5,7 +5,7 @@
 //! rows (`thermite_core::alerts`) and pushes them to whatever channels are configured:
 //!
 //! - `THERMITE_ALERT_EMAIL` — comma-separated recipients, sent through the same SMTP settings as
-//!   the rest of the application.
+//!   the rest of the application. Both environment defaults apply only to the instance org.
 //! - `THERMITE_ALERT_WEBHOOK` — a URL POSTed one JSON object per alert, which is enough for
 //!   Slack/Discord/ntfy-style receivers behind a small adapter.
 //! - A project's own `alert_email` / `alert_webhook`, when set, replace the two above for that
@@ -20,11 +20,16 @@
 //! runs — project routing can appear at runtime — and while nothing is configured anywhere the
 //! backlog floor rides with the clock, so enabling alerting later starts clean.
 
+use std::net::IpAddr;
+use std::time::Duration;
+
 use serde_json::json;
 use smtp::AsyncSmtpClient;
 use sqlx::PgPool;
 use thermite_core::alerts::{Alert, Channel};
+use thermite_core::api::admin::MAX_ALERT_RECIPIENTS;
 
+use crate::server::rate_limit::check_n;
 use crate::server::state::AppState;
 
 /// How often undelivered alerts are looked for. Alerts are for humans; a minute of latency is
@@ -40,7 +45,76 @@ const MAX_ATTEMPTS: i32 = 10;
 /// loop indefinitely and silently.
 const SMTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The delivery machinery plus the instance-wide default channels. Per-project overrides on the
+const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn public_address(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_multicast()
+                && !ip.is_documentation()
+                && !matches!(
+                    ip.octets(),
+                    [0 | 240.., ..]
+                        | [100, 64..=127, ..]
+                        | [192, 0, 0, _]
+                        | [192, 31, 196, _]
+                        | [192, 52, 193, _]
+                        | [192, 88, 99, _]
+                        | [192, 175, 48, _]
+                        | [198, 18..=19, ..]
+                )
+        }
+        // Only 2000::/3, excluding IANA special purposes. This keeps out
+        // NAT64, the entire 2001::/23 protocol block (Teredo, ORCHID, etc.),
+        // 6to4, AS112 and both documentation ranges.
+        IpAddr::V6(ip) => {
+            matches!(ip.segments()[0], 0x2000..=0x3fff)
+                && !matches!(
+                    ip.segments(),
+                    [0x2001, 0..=0x1ff | 0xdb8, ..]
+                        | [0x2002, ..]
+                        | [0x2620, 0x4f, 0x8000, ..]
+                        | [0x3fff, 0..=0x0fff, ..]
+                )
+        }
+    }
+}
+
+/// Check every answer on every delivery, including literal IPs. Pin the
+/// connection to those answers while retaining the hostname for TLS.
+async fn public_webhook(raw: &str) -> Option<reqwest::RequestBuilder> {
+    let url = url::Url::parse(raw).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let mut client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(WEBHOOK_TIMEOUT);
+    match url.host()? {
+        url::Host::Domain(host) => {
+            let lookup = tokio::net::lookup_host((host, url.port_or_known_default()?));
+            let addresses: Vec<_> = tokio::time::timeout(WEBHOOK_TIMEOUT, lookup)
+                .await
+                .ok()?
+                .ok()?
+                .collect();
+            if addresses.is_empty() || addresses.iter().any(|a| !public_address(a.ip())) {
+                return None;
+            }
+            client = client.resolve_to_addrs(host, &addresses);
+        }
+        url::Host::Ipv4(ip) if !public_address(ip.into()) => return None,
+        url::Host::Ipv6(ip) if !public_address(ip.into()) => return None,
+        _ => {}
+    }
+    Some(client.build().ok()?.post(url))
+}
+
+/// The delivery machinery plus the instance organization's default channels. Per-project overrides on the
 /// claimed alert replace the defaults for that alert (routing, not fan-out).
 struct Sink {
     global_emails: Vec<smtp::Mailbox>,
@@ -67,6 +141,31 @@ fn parse_mailboxes(raw: &str) -> Vec<smtp::Mailbox> {
             }
         })
         .collect()
+}
+
+// Resolve the owner at delivery, including on retries. Hold the role stable
+// until both reservations commit. Only instance can start without an owner.
+async fn reserve_mail(db: &PgPool, org: i64, amount: i32) -> Result<bool, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    let owner = sqlx::query_scalar!(
+        "SELECT user_id FROM organization_members WHERE org_id=$1 AND role='owner' FOR SHARE",
+        org
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owner.is_none() && org != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    if !check_n(&mut tx, &format!("alert-mail:{org}"), 60, amount).await? {
+        return Ok(false);
+    }
+    if let Some(owner) = owner
+        && !check_n(&mut tx, &format!("alert-owner:{owner}"), 60, amount).await?
+    {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 impl Sink {
@@ -101,7 +200,7 @@ impl Sink {
             smtp,
             global_webhook: state.config.alert_webhook.clone(),
             http: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
+                .timeout(WEBHOOK_TIMEOUT)
                 .build()
                 .expect("reqwest client"),
             base_url: state.config.base_url.trim_end_matches('/').to_string(),
@@ -117,15 +216,23 @@ impl Sink {
     /// Attempts every configured channel that has not already succeeded, concurrently — one slow
     /// channel must not delay the other. `None` per channel means "nothing to do" (unconfigured,
     /// or done on an earlier attempt); `Some(ok)` is this attempt's outcome.
-    async fn deliver(&self, alert: &Alert) -> Delivery {
+    async fn deliver(&self, db: &PgPool, alert: &Alert) -> Result<Option<Delivery>, sqlx::Error> {
+        // A batch can outlive the last membership. Leave the lease to expire
+        // without sending either channel or consuming an attempt.
+        if !sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT FROM organization_members WHERE org_id=$1) AS "exists!""#,
+            alert.org_id
+        )
+        .fetch_one(db)
+        .await?
+        {
+            return Ok(None);
+        }
         let recipients = match &alert.project_alert_email {
             Some(overridden) => parse_mailboxes(overridden),
-            None => self.global_emails.clone(),
+            None if alert.org_id == 1 => self.global_emails.clone(),
+            None => Vec::new(),
         };
-        let webhook_url = alert
-            .project_alert_webhook
-            .as_deref()
-            .or(self.global_webhook.as_deref());
 
         let email = async {
             if alert.email_done || recipients.is_empty() {
@@ -140,6 +247,22 @@ impl Sink {
                 );
                 return None;
             };
+
+            if alert.project_alert_email.is_some() && recipients.len() > MAX_ALERT_RECIPIENTS {
+                tracing::warn!(alert = alert.id, "project exceeds alert recipient limit");
+                return Some(false);
+            }
+            match reserve_mail(db, alert.org_id, recipients.len() as i32).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(org = alert.org_id, "hourly alert mail limit reached");
+                    return Some(false);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, org = alert.org_id, "could not reserve alert email quota");
+                    return Some(false);
+                }
+            }
 
             let mut ok = true;
             for mailbox in &recipients {
@@ -163,14 +286,22 @@ impl Sink {
         };
 
         let webhook = async {
-            let url = webhook_url?;
             if alert.webhook_done {
                 return None;
             }
 
-            let ok = self
-                .http
-                .post(url)
+            let request = match alert.project_alert_webhook.as_deref() {
+                Some(url) => {
+                    let Some(request) = public_webhook(url).await else {
+                        tracing::warn!(alert = alert.id, "cannot resolve a public HTTPS webhook");
+                        return Some(false);
+                    };
+                    request
+                }
+                None if alert.org_id == 1 => self.http.post(self.global_webhook.as_deref()?),
+                None => return None,
+            };
+            let ok = request
                 .json(&payload(alert, &self.base_url))
                 .send()
                 .await
@@ -183,7 +314,7 @@ impl Sink {
         };
 
         let (email, webhook) = tokio::join!(email, webhook);
-        Delivery { email, webhook }
+        Ok(Some(Delivery { email, webhook }))
     }
 }
 
@@ -212,7 +343,9 @@ async fn tick(db: &PgPool, sink: &Sink) -> Result<usize, thermite_core::AppError
     thermite_core::alerts::advance_floor_while_unconfigured(db, globally_configured).await?;
 
     for alert in thermite_core::alerts::claim(db, BATCH, globally_configured).await? {
-        let outcome = sink.deliver(&alert).await;
+        let Some(outcome) = sink.deliver(db, &alert).await? else {
+            continue;
+        };
 
         // Channel successes are recorded even when the row as a whole failed, so the retry only
         // re-sends what actually needs re-sending.
@@ -231,7 +364,9 @@ async fn tick(db: &PgPool, sink: &Sink) -> Result<usize, thermite_core::AppError
                 alert = alert.id,
                 issue = alert.issue_id,
                 title = %alert.title,
-                "alert delivery abandoned after {MAX_ATTEMPTS} attempts — nobody was told"
+                email_failed = outcome.email == Some(false),
+                webhook_failed = outcome.webhook == Some(false),
+                "alert delivery incomplete after {MAX_ATTEMPTS} attempts, retries stopped"
             );
         }
     }
@@ -254,7 +389,24 @@ pub fn spawn(state: AppState) {
     );
 
     let db = state.db.background_pool.clone();
+    let defaults_set = state.config.alert_email.is_some() || state.config.alert_webhook.is_some();
     tokio::spawn(async move {
+        if defaults_set {
+            match sqlx::query_scalar!(
+                r#"SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=1) AS "present!""#
+            )
+            .fetch_one(&db)
+            .await
+            {
+                Ok(false) => tracing::warn!(
+                    "THERMITE_ALERT_EMAIL / THERMITE_ALERT_WEBHOOK configured but instance (org 1) has no projects to receive these defaults"
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, "could not check instance projects for alert defaults")
+                }
+                Ok(true) => {}
+            }
+        }
         // The floor is what keeps a months-old backlog from flooding the recipient the first
         // time alerting is switched on; until it is recorded, nothing is eligible.
         while let Err(error) = thermite_core::alerts::ensure_backlog_floor(&db).await {

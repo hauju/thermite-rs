@@ -1,8 +1,9 @@
-//! The instance-wide overview: every project, and whether it needs attention.
+//! The organization-wide overview: every project, and whether it needs attention.
 //!
 //! Error volume comes from hourly counters. Trace and run totals count distinct traces
 //! with activity in the same rolling window as the agent report.
 
+use super::OrgId;
 use std::collections::BTreeMap;
 
 use axum::Json;
@@ -39,14 +40,17 @@ pub struct FeedItem {
     pub kind: String,
 }
 
-pub async fn recent_list(State(state): State<ThermiteState>) -> AppResult<Json<Vec<FeedItem>>> {
-    Ok(Json(recent(&state.db, 20).await?))
+pub async fn recent_list(
+    axum::Extension(org): axum::Extension<OrgId>,
+    State(state): State<ThermiteState>,
+) -> AppResult<Json<Vec<FeedItem>>> {
+    Ok(Json(recent(&state.db, org, 20).await?))
 }
 
 /// Unresolved issues first seen or reopened in the last 24 hours, across every project, most
 /// recent activity first. An old issue that is merely still failing is not news; one that came
 /// back after a fix is. Reads `issues` and `notifications` only, like the rest of this module.
-pub async fn recent(db: &PgPool, limit: i64) -> AppResult<Vec<FeedItem>> {
+pub async fn recent(db: &PgPool, org: OrgId, limit: i64) -> AppResult<Vec<FeedItem>> {
     let items: Vec<FeedItem> = sqlx::query_as(
         "with reopened as (
              select distinct issue_id
@@ -63,13 +67,14 @@ pub async fn recent(db: &PgPool, limit: i64) -> AppResult<Vec<FeedItem>> {
            from issues i
            join projects p on p.id = i.project_id
            left join reopened r on r.issue_id = i.id
-          where i.status = 'unresolved'
+          where i.status = 'unresolved' and p.org_id = $3
             and (i.first_seen >= now() - make_interval(hours => $2) or r.issue_id is not null)
           order by i.last_seen desc, i.id desc
           limit $1",
     )
     .bind(page_size(Some(limit)))
     .bind(FEED_HOURS)
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 
@@ -97,12 +102,15 @@ pub struct ProjectOverview {
     pub series: Vec<i64>,
 }
 
-pub async fn list(State(state): State<ThermiteState>) -> AppResult<Json<Vec<ProjectOverview>>> {
-    Ok(Json(all(&state.db).await?))
+pub async fn list(
+    axum::Extension(org): axum::Extension<OrgId>,
+    State(state): State<ThermiteState>,
+) -> AppResult<Json<Vec<ProjectOverview>>> {
+    Ok(Json(all(&state.db, org).await?))
 }
 
 /// Shared with the dashboard's server function.
-pub async fn all(db: &PgPool) -> AppResult<Vec<ProjectOverview>> {
+pub async fn all(db: &PgPool, org: OrgId) -> AppResult<Vec<ProjectOverview>> {
     let rows: Vec<(i64, String, String, i64, i64, i64, i64)> = sqlx::query_as(
         "select p.id,
                 p.slug,
@@ -117,8 +125,10 @@ pub async fn all(db: &PgPool) -> AppResult<Vec<ProjectOverview>> {
                 (select count(*) from notifications n
                   where n.project_id = p.id and n.alert_failed_at is not null)
            from projects p
+          where p.org_id = $1
           order by p.id",
     )
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 
@@ -132,10 +142,11 @@ pub async fn all(db: &PgPool) -> AppResult<Vec<ProjectOverview>> {
     let counted_rows: Vec<(i64, DateTime<Utc>, i64)> = sqlx::query_as(
         "select project_id, bucket, sum(count)::bigint
            from event_counts
-          where bucket >= $1
+          where bucket >= $1 and project_id in (select id from projects where org_id = $2)
           group by project_id, bucket",
     )
     .bind(oldest)
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 
@@ -150,10 +161,13 @@ pub async fn all(db: &PgPool) -> AppResult<Vec<ProjectOverview>> {
         "select t.project_id, t.traces, coalesce(a.runs, 0)
            from (select project_id, count(distinct trace_id) as traces
                    from trace_spans where received_at >= now() - interval '24 hours'
+                     and project_id in (select id from projects where org_id = $1)
                   group by project_id) t
            left join (select project_id, count(*) as runs from agent_runs_24h
+                       where project_id in (select id from projects where org_id = $1)
                        group by project_id) a using (project_id)",
     )
+    .bind(org.0)
     .fetch_all(db)
     .await?;
     let activity: BTreeMap<_, _> = activity

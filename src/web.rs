@@ -5,10 +5,11 @@
 mod about;
 mod analytics;
 mod components;
-mod ctx;
+pub(crate) mod ctx;
 mod dashboard;
 pub(crate) mod docs;
 mod home;
+mod invite;
 mod issues;
 mod jump;
 mod legal;

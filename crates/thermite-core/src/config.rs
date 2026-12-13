@@ -7,6 +7,7 @@ use crate::protocol::scrub::ScrubList;
 pub struct Config {
     /// Public base URL, used to build DSNs. Never has a trailing slash.
     pub base_url: String,
+    pub demo_project: Option<String>,
     pub max_envelope_bytes: usize,
     /// Events per project per rolling minute. `None` disables rate limiting.
     pub rate_limit_per_minute: Option<u32>,
@@ -25,6 +26,7 @@ impl Config {
         let scrub_extra = env::var("THERMITE_SCRUB_FIELDS").unwrap_or_default();
 
         Self {
+            demo_project: None,
             base_url: base_url.trim_end_matches('/').to_string(),
             max_envelope_bytes: parse_env("THERMITE_MAX_ENVELOPE_BYTES", 20 * 1024 * 1024),
             rate_limit_per_minute: (rate_limit > 0).then_some(rate_limit),
@@ -60,6 +62,7 @@ mod tests {
 
     fn config(base_url: &str) -> Config {
         Config {
+            demo_project: None,
             base_url: base_url.trim_end_matches('/').to_string(),
             max_envelope_bytes: 0,
             rate_limit_per_minute: None,

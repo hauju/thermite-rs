@@ -41,6 +41,13 @@ const GEIST_MONO: Font = font! {
     }
 };
 
+/// Bind a write to the organization that rendered the form.
+#[component]
+pub async fn org_field(cx: &Cx) -> Result<impl View> {
+    let org = super::ctx::require_user(cx).await?.org.id;
+    Ok(view! { <input type="hidden" name="org" value=(org.to_string())> })
+}
+
 /// `<html>` with the shared head. `head` adds page-specific tags.
 #[component]
 pub async fn document(
@@ -304,6 +311,35 @@ pub async fn app_shell(
                         <div class="p-4">brand()</div>
                         if let Some(user) = &user {
                             <nav class="flex-1 p-3 flex flex-col gap-0.5">
+                                if user.orgs.len() > 1 {
+                                    <form
+                                        method="post"
+                                        action="/dashboard/switch"
+                                        class="flex gap-1 mb-3"
+                                    >
+                                        <select
+                                            name="org"
+                                            class="select select-sm min-w-0 flex-1"
+                                            aria-label="Organization"
+                                        >
+                                            for org in &user.orgs {
+                                                <option
+                                                    value=(org.id.to_string())
+                                                    selected=(org.id == user.org.id)
+                                                >
+                                                    (org.label())
+                                                </option>
+                                            }
+                                        </select>
+                                        <button type="submit" class="btn btn-sm btn-outline">
+                                            "Switch"
+                                        </button>
+                                    </form>
+                                } else {
+                                    <div class="px-3 mb-2 text-sm text-muted truncate">
+                                        (user.org.label())
+                                    </div>
+                                }
                                 if let Some(slug) = project {
                                     nav_item(
                                         href: "/dashboard",
@@ -352,11 +388,13 @@ pub async fn app_shell(
                                         label: "Agents",
                                         data: lucide::BOT
                                     )
-                                    nav_item(
-                                        href: format!("/projects/{slug}/settings"),
-                                        label: "Project settings",
-                                        data: lucide::SETTINGS
-                                    )
+                                    if user.org.manages() {
+                                        nav_item(
+                                            href: format!("/projects/{slug}/settings"),
+                                            label: "Project settings",
+                                            data: lucide::SETTINGS
+                                        )
+                                    }
                                 } else {
                                     <button
                                         type="button"

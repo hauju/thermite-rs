@@ -27,17 +27,13 @@ pub struct Config {
     pub alert_email: Option<String>,
     /// URL POSTed a JSON payload per alert. Unset disables webhook alerts.
     pub alert_webhook: Option<String>,
-    /// Exact addresses allowed to self-register. Empty closes registration
-    /// after the first account (see `crates/auth` `registration_allowed`).
+    /// Exact addresses allowed to register independently of a team invite.
     pub allowed_registration_emails: Vec<String>,
     /// Email domains allowed to self-register. Empty means no domain allowlist.
     pub allowed_registration_domains: Vec<String>,
     /// Slug of the one project anyone may read without signing in — its board and issues, with
     /// the DSN and alert routing withheld and nothing writable. Unset: no anonymous reads.
     pub demo_project: Option<String>,
-    /// Whether `GET /demo` signs anyone in as the shared `demo` user. Projects are instance-wide,
-    /// so this makes every visitor a writer on all of them: a public sandbox, never a real one.
-    pub demo_autologin: bool,
     /// Where the landing page's "See the live demo" button goes. Unset: this instance's
     /// `demo_project` board, if there is one.
     pub demo_url: Option<String>,
@@ -127,9 +123,6 @@ impl Config {
                 "THERMITE_ALLOWED_EMAIL_DOMAINS",
             )),
             demo_project: get_env_optional("THERMITE_DEMO_PROJECT"),
-            demo_autologin: get_env_optional("THERMITE_DEMO_AUTOLOGIN")
-                .map(|v| v == "true")
-                .unwrap_or(false),
             demo_url: get_env_optional("THERMITE_DEMO_URL"),
             site,
             site_url: get_env_optional("THERMITE_SITE_URL")

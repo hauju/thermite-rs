@@ -23,7 +23,19 @@ POST /mcp — Model Context Protocol over Streamable HTTP. Authenticate with
 `Authorization: Bearer <api key>` (create one under Settings -> API keys) or via the OAuth flow
 your MCP client starts automatically.
 
-Tools: list_projects, create_project, setup_project, verify_setup, list_issues, get_issue, get_event, project_stats,
+Call `whoami` to see the organizations and roles this credential reaches. OAuth connects only
+the organizations ticked at consent. A key creator can add their own key to another organization
+under Settings → API keys without changing its secret. Each organization can revoke its own grant.
+Membership and role are checked on every call. Leaving an organization permanently revokes
+its grants. Only owners and admins can configure projects or see alert routing. OAuth marks
+first use per organization. Use the slugs from `whoami`, including for your personal organization.
+
+With one organization, use bare project slugs as usual. With several, use `org/slug` or pass
+`organization` (the org slug). Include it for ID lookups and writes, including `claim_triage`.
+Without a project or organization, `list_projects`, `pending_triage` and `fix_record` return
+results keyed by organization. Ambiguous calls fail with the available choices.
+
+Tools: whoami, list_projects, create_project, setup_project, verify_setup, list_issues, get_issue, get_event, project_stats,
 release_health, list_monitors, get_trace, list_failed_traces, get_agent_stats, compare_models,
 list_slow_tools, list_expensive_runs, pending_triage, claim_triage, ack_triage, post_analysis,
 fix_record, set_issue_status.
@@ -43,7 +55,8 @@ broken deploy does not reopen the issue.
 ## REST
 
 The same operations under /api/v1 (e.g. GET /api/v1/projects, /api/v1/projects/{slug}/issues,
-/api/v1/triage/pending), same Authorization header.
+/api/v1/triage/pending), same Authorization header. For a multi-org key include the query
+parameter `organization`, for example GET /api/v1/projects?organization=acme.
 
 For traces use GET /api/v1/projects/{slug}/traces?failed=true and
 GET /api/v1/projects/{slug}/traces/{trace_id}. Match an error's contexts.trace.trace_id

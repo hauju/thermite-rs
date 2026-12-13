@@ -39,7 +39,14 @@ fn looks_automated(ua: &str) -> bool {
 /// Paths a crawler visit is never reported for: SDK ingest and the REST API (`/api/`), MCP and
 /// its OAuth, the sign-in routes, the probes, and the analytics relay itself.
 fn is_reported_path(path: &str) -> bool {
-    let machine = ["/api/", "/mcp", "/oauth", "/.well-known/oauth", "/auth/"];
+    let machine = [
+        "/invite/",
+        "/api/",
+        "/mcp",
+        "/oauth",
+        "/.well-known/oauth",
+        "/auth/",
+    ];
     !machine.iter().any(|p| path.starts_with(p))
         && !matches!(path, "/health" | "/ready" | "/e" | "/stats.js")
 }

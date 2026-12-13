@@ -1,6 +1,9 @@
 # yaml-language-server: $schema=https://platform.claude.com/schemas/ant/beta/vault.json
 # Holds the Thermite API key the agent authenticates to /mcp with. The credential itself is not
-# managed by `ant apply` (secrets never go in a file); add it once with:
+# managed by `ant apply`. Migration 0032 deletes the shared demo account and its keys.
+# Sign in on the target instance with the admin email and password first.
+# Select instance (org 1), then mint a fresh oat_ key in Settings for this vault.
+# Keep secrets out of this file. To add the credential:
 #
 #   ant beta:vaults:credentials create --vault-id "$(jq -r '.resources["./vaults/thermite-demo.yaml"].id' claude-lock.json)" \
 #     --display-name "demo.thermite.rs API key" \

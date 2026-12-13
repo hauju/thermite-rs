@@ -964,10 +964,14 @@ async fn setup_project_is_idempotent(db: PgPool) {
         slug: "demo".into(),
         name: Some("Demo".into()),
     };
-    let (first, created) = admin::setup_project(&db, &config(), &body).await.unwrap();
+    let (first, created) = admin::setup_project(&db, common::ORG, &config(), &body)
+        .await
+        .unwrap();
     assert!(created);
 
-    let (again, created) = admin::setup_project(&db, &config(), &body).await.unwrap();
+    let (again, created) = admin::setup_project(&db, common::ORG, &config(), &body)
+        .await
+        .unwrap();
     assert!(!created);
     assert_eq!(
         (again.id, again.dsn, again.name),
@@ -982,7 +986,9 @@ async fn event_bounds_wait_for_the_first_event(db: PgPool) {
 
     let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
     assert_eq!(
-        projects::event_bounds(&db, "demo", None).await.unwrap(),
+        projects::event_bounds(&db, common::ORG, "demo", None)
+            .await
+            .unwrap(),
         (None, None)
     );
 
@@ -996,17 +1002,64 @@ async fn event_bounds_wait_for_the_first_event(db: PgPool) {
         ),
     )
     .await;
-    let (first, last) = projects::event_bounds(&db, "demo", None).await.unwrap();
+    let (first, last) = projects::event_bounds(&db, common::ORG, "demo", None)
+        .await
+        .unwrap();
     assert!(first.is_some() && last.is_some());
 
     // Events before `since` do not count; a later `since` than the last event sees nothing.
     let later = last.unwrap() + chrono::Duration::seconds(1);
     assert_eq!(
-        projects::event_bounds(&db, "demo", Some(later))
+        projects::event_bounds(&db, common::ORG, "demo", Some(later))
             .await
             .unwrap(),
         (None, None)
     );
 
-    assert!(projects::event_bounds(&db, "missing", None).await.is_err());
+    assert!(
+        projects::event_bounds(&db, common::ORG, "missing", None)
+            .await
+            .is_err()
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn routing_caps_recipients_and_requires_https_even_in_instance(db: PgPool) {
+    use thermite_core::api::{
+        OrgId,
+        admin::{AlertRouting, set_alert_routing},
+    };
+
+    create_project(&db, "demo", PUBLIC_KEY).await;
+    let mut routing = AlertRouting {
+        alert_email: Some(["a@example.test"; 5].join(",")),
+        alert_webhook: Some("http://internal.test/hook".into()),
+    };
+    assert!(
+        set_alert_routing(&db, OrgId(1), "demo", &routing)
+            .await
+            .is_err()
+    );
+    let org: i64 = sqlx::query_scalar(
+        "WITH o AS (INSERT INTO organizations(slug) VALUES ('team') RETURNING id)
+        UPDATE projects SET org_id=o.id FROM o RETURNING org_id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(
+        set_alert_routing(&db, OrgId(org), "demo", &routing)
+            .await
+            .is_err()
+    );
+    routing.alert_webhook = Some("https://example.test/hook".into());
+    set_alert_routing(&db, OrgId(org), "demo", &routing)
+        .await
+        .unwrap();
+    routing.alert_email = Some(["a@example.test"; 6].join(","));
+    assert!(
+        set_alert_routing(&db, OrgId(org), "demo", &routing)
+            .await
+            .is_err()
+    );
 }

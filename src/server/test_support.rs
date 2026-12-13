@@ -50,7 +50,6 @@ pub fn test_state(db: Database) -> AppState {
         allowed_registration_emails: Vec::new(),
         allowed_registration_domains: Vec::new(),
         demo_project: None,
-        demo_autologin: false,
         demo_url: None,
         // The shipped default: the marketing pages are off, so a test that wants one says so.
         site: false,
@@ -91,7 +90,13 @@ pub fn test_state(db: Database) -> AppState {
 /// The read API and the MCP tools share this credential, so tests exercise the same path a real
 /// agent uses rather than a shortcut around it.
 pub async fn seed_api_key(db: &Database, user_id: Uuid) -> String {
-    let (token, _) = crate::server::api_key::create(db, user_id, "test")
+    // These fixtures exercise projects seeded into the migrated instance org.
+    sqlx::query("INSERT INTO organization_members VALUES (1, $1, 'owner')")
+        .bind(user_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let (token, _) = crate::server::api_key::create(db, user_id, 1, "test")
         .await
         .expect("seed_api_key failed");
     token
@@ -114,5 +119,15 @@ pub async fn seed_user(db: &Database, discriminator: &str) -> Uuid {
         .execute(&db.pool)
         .await
         .expect("seed_user failed");
+    super::org::personal(db, id).await.unwrap();
     id
+}
+
+pub async fn pending_transfer(db: &Database, org: &super::org::Membership) -> Uuid {
+    super::org::members(db, org)
+        .await
+        .unwrap()
+        .into_iter()
+        .find_map(|member| member.transfer)
+        .expect("pending ownership proposal")
 }

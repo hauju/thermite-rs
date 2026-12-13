@@ -16,8 +16,8 @@ use topcoat::{
     view::{View, ViewExt, view},
 };
 
-use super::ctx::{WebResultExt, done, require_user};
-use super::ui::app_shell;
+use super::ctx::{WebResultExt, done, require_org, require_user};
+use super::ui::{app_shell, org_field};
 use crate::errors_data::{list_projects, raise_demo_error};
 use crate::models::demo::DEMO_KINDS;
 
@@ -73,6 +73,7 @@ pub async fn playground(cx: &Cx) -> Result<impl View> {
                     </div>
                 } else {
                     <form method="post" action="/playground/raise">
+                        org_field()
                         <div class="card bg-base-200 card-elevated mb-6">
                             <div class="card-body gap-3">
                                 <div class="text-sm font-medium">"Send as"</div>
@@ -165,6 +166,7 @@ pub async fn playground(cx: &Cx) -> Result<impl View> {
 
 #[derive(Deserialize)]
 struct Raise {
+    org: i64,
     project: i64,
     kind: String,
     env: String,
@@ -174,7 +176,7 @@ struct Raise {
 
 #[route(POST "./raise")]
 async fn raise(cx: &Cx, Form(form): Form<Raise>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
     let back = format!(
         "/playground?{}",
         url::form_urlencoded::Serializer::new(String::new())
