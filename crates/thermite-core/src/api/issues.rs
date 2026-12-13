@@ -282,7 +282,7 @@ pub async fn for_project(
         return Err(AppError::NotFound);
     };
 
-    let issues: Vec<IssueSummary> = sqlx::query_as(&format!(
+    let issues: Vec<IssueSummary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {ISSUE_COLUMNS}
            from issues i
           where i.project_id = $1
@@ -294,7 +294,7 @@ pub async fn for_project(
                  where t.issue_id = i.id and t.key = $6 and t.value = $7))
           order by {order}
           limit $8 offset $9"
-    ))
+    )))
     .bind(project_id)
     .bind(status)
     .bind(query)
@@ -459,10 +459,10 @@ pub async fn update_status(
         return Err(AppError::NotFound);
     };
 
-    let issue: IssueSummary = sqlx::query_as(&format!(
+    let issue: IssueSummary = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "update issues set status = $2, resolved_in_release_id = $3
           where id = $1 returning {ISSUE_COLUMNS}"
-    ))
+    )))
     .bind(id)
     .bind(status)
     .bind(resolved_in)
@@ -502,11 +502,12 @@ pub async fn detail(
 
 /// Shared with the MCP `get_issue` tool.
 pub async fn detail_of(db: &PgPool, id: i64) -> AppResult<IssueDetail> {
-    let issue: Option<IssueSummary> =
-        sqlx::query_as(&format!("select {ISSUE_COLUMNS} from issues where id = $1"))
-            .bind(id)
-            .fetch_optional(db)
-            .await?;
+    let issue: Option<IssueSummary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "select {ISSUE_COLUMNS} from issues where id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
 
     let Some(issue) = issue else {
         return Err(AppError::NotFound);
@@ -560,13 +561,13 @@ async fn tags_of(db: &PgPool, issue_id: i64) -> AppResult<Vec<IssueTag>> {
 }
 
 async fn latest_event(db: &PgPool, issue_id: i64) -> AppResult<Option<EventDetail>> {
-    let row: Option<EventRow> = sqlx::query_as(&format!(
+    let row: Option<EventRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {EVENT_COLUMNS}
            from events
           where issue_id = $1
           order by timestamp desc, id desc
           limit 1"
-    ))
+    )))
     .bind(issue_id)
     .fetch_optional(db)
     .await?;
@@ -585,13 +586,13 @@ pub async fn events(
     Path(id): Path<i64>,
     Query(query): Query<EventListQuery>,
 ) -> AppResult<Json<Vec<EventDetail>>> {
-    let rows: Vec<EventRow> = sqlx::query_as(&format!(
+    let rows: Vec<EventRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {EVENT_COLUMNS}
            from events
           where issue_id = $1
           order by timestamp desc, id desc
           limit $2 offset $3"
-    ))
+    )))
     .bind(id)
     .bind(page_size(query.limit))
     .bind(query.offset.unwrap_or(0).max(0))
@@ -657,9 +658,9 @@ pub async fn event_by_id(db: &PgPool, event_id: &str) -> AppResult<EventDetail> 
     let parsed = Uuid::parse_str(event_id)
         .map_err(|_| AppError::BadRequest(format!("{event_id:?} is not a valid event id")))?;
 
-    let row: Option<EventRow> = sqlx::query_as(&format!(
+    let row: Option<EventRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {EVENT_COLUMNS} from events where event_id = $1 order by id desc limit 1"
-    ))
+    )))
     .bind(parsed)
     .fetch_optional(db)
     .await?;

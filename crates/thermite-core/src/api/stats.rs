@@ -159,32 +159,32 @@ async fn series(db: &PgPool, project_id: i64, window: Window) -> AppResult<Vec<B
     // The newest bucket is derived from the database clock, so buckets line up with the ones
     // `date_trunc` produced at ingest even if this process's clock has drifted.
     let unit = if window.daily() { "day" } else { "hour" };
-    let (latest,): (DateTime<Utc>,) =
-        sqlx::query_as(&format!("select date_trunc('{unit}', now())"))
-            .fetch_one(db)
-            .await?;
+    let (latest,): (DateTime<Utc>,) = sqlx::query_as("select date_trunc($1, now())")
+        .bind(unit)
+        .fetch_one(db)
+        .await?;
 
     let oldest = latest - window.step() * ((window.buckets() - 1) as i32);
 
-    let rows: Vec<(DateTime<Utc>, String, i64)> = sqlx::query_as(&format!(
+    let rows: Vec<(DateTime<Utc>, String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {} as at, level, sum(count)::bigint
            from event_counts
           where project_id = $1 and bucket >= $2
           group by at, level",
         window.trunc()
-    ))
+    )))
     .bind(project_id)
     .bind(oldest)
     .fetch_all(db)
     .await?;
 
-    let dropped_rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(&format!(
+    let dropped_rows: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {} as at, sum(count)::bigint
            from ingest_outcomes
           where project_id = $1 and bucket >= $2 and outcome <> 'accepted'
           group by at",
         window.trunc()
-    ))
+    )))
     .bind(project_id)
     .bind(oldest)
     .fetch_all(db)

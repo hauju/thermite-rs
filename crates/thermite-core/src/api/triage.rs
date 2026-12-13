@@ -123,7 +123,7 @@ pub async fn pending_items(
 ) -> AppResult<Vec<TriageItem>> {
     validate_kind(kind)?;
 
-    let items: Vec<TriageItem> = sqlx::query_as(&format!(
+    let items: Vec<TriageItem> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {TRIAGE_COLUMNS}
            from notifications n
            join issues   i on i.id = n.issue_id
@@ -135,7 +135,7 @@ pub async fn pending_items(
             and ($3::text is null or i.level = $3)
           order by n.created_at
           limit $4"
-    ))
+    )))
     .bind(project)
     .bind(kind)
     .bind(level)
@@ -184,7 +184,7 @@ pub async fn claim_items(db: &PgPool, request: ClaimRequest) -> AppResult<Vec<Tr
         .unwrap_or(DEFAULT_LEASE_SECONDS)
         .clamp(30, 24 * 3600);
 
-    let items: Vec<TriageItem> = sqlx::query_as(&format!(
+    let items: Vec<TriageItem> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "with claimed as (
              update notifications
                 set claimed_at  = now(),
@@ -211,7 +211,7 @@ pub async fn claim_items(db: &PgPool, request: ClaimRequest) -> AppResult<Vec<Tr
            join issues   i on i.id = n.issue_id
            join projects p on p.id = n.project_id
           order by n.created_at"
-    ))
+    )))
     .bind(&request.project)
     .bind(&request.kind)
     .bind(&request.level)
@@ -262,7 +262,7 @@ pub async fn release(
     State(state): State<ThermiteState>,
     Path(id): Path<i64>,
 ) -> AppResult<Json<TriageItem>> {
-    let item: Option<TriageItem> = sqlx::query_as(&format!(
+    let item: Option<TriageItem> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "with released as (
              update notifications
                 set claimed_at = null, claimed_by = null, lease_until = null
@@ -273,7 +273,7 @@ pub async fn release(
            from released n
            join issues   i on i.id = n.issue_id
            join projects p on p.id = n.project_id"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&state.db)
     .await?;

@@ -166,12 +166,12 @@ pub async fn issues_with_analyses(
 
 /// Shared with the issue detail endpoint so one request shows any prior agent work.
 pub async fn for_issue(db: &PgPool, issue_id: i64) -> AppResult<Vec<Analysis>> {
-    let mut rows: Vec<Analysis> = sqlx::query_as(&format!(
+    let mut rows: Vec<Analysis> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {ANALYSIS_COLUMNS}
            from issue_analyses
           where issue_id = $1
           order by created_at desc, id desc"
-    ))
+    )))
     .bind(issue_id)
     .fetch_all(db)
     .await?;

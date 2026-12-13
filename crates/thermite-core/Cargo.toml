@@ -12,9 +12,10 @@ repository.workspace = true
 axum = "0.8"
 tower-http = { version = "0.7", features = ["trace", "cors", "limit"] }
 
-sqlx = { version = "0.8", default-features = false, features = [
+sqlx = { version = "0.9.1", default-features = false, features = [
     "postgres",
-    "runtime-tokio-rustls",
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
     "uuid",
     "chrono",
     "json",
@@ -62,7 +63,7 @@ url = "2"
 [dev-dependencies]
 # `#[sqlx::test]` hands each case a freshly migrated database, so it needs a multi-thread runtime.
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-sqlx = { version = "0.8", default-features = false, features = ["macros", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate"] }
 # Drives the router without binding a socket.
 tower = { version = "0.5", features = ["util"] }
 flate2 = "1"

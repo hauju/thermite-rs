@@ -57,15 +57,16 @@ percent-encoding = "2.3"
 topcoat-docs-kit = { git = "https://github.com/oxidt/oxidt-docs-kit", tag = "v0.13.0" }
 
 # Workspace crates, aliased so call sites stay `auth::`, `crypto::`, `smtp::`.
-auth = { package = "oxidt-auth", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-auth-v0.22.0", optional = true }
+auth = { package = "oxidt-auth", git = "https://github.com/oxidt/oxidt-kit.git", rev = "21fbbe89d985dc62009006865503db9d309f6c3e", optional = true }
 crypto = { package = "oxidt-crypto", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-crypto-v0.1.1", optional = true }
 smtp = { package = "oxidt-smtp", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-smtp-v0.1.1", optional = true }
 # Ingest, grouping, and the queries the dashboard and the MCP tools both read.
 thermite-core = { path = "crates/thermite-core", optional = true }
 
 # Server dependencies
-sqlx = { version = "0.8", default-features = false, features = [
-    "runtime-tokio-rustls",
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
     "postgres",
     "uuid",
     "chrono",
@@ -76,9 +77,8 @@ sqlx = { version = "0.8", default-features = false, features = [
 uuid = { version = "1", features = ["v4", "serde"], optional = true }
 axum = { version = "0.8", optional = true }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "signal", "macros", "sync"], optional = true }
-tower-sessions = { version = "0.14", features = ["signed"], optional = true }
-# 0.15.1 switched to tower-sessions-core 0.15. oxidt-auth still uses 0.14.
-tower-sessions-sqlx-store = { version = "=0.15.0", features = ["postgres"], optional = true }
+tower-sessions = { version = "0.15", features = ["signed"], optional = true }
+tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"], optional = true }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "trace"], optional = true }
 governor = { version = "0.10", features = ["std"], optional = true }
 dotenvy = { version = "0.15", optional = true }
