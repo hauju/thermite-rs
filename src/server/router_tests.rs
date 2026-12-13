@@ -862,9 +862,9 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
         let summary = if name == "get_trace" {
             &result["summary"]
         } else {
-            &result[0]
+            &result["traces"][0]
         };
-        assert_eq!(summary["trace_id"], trace);
+        assert_eq!(summary["trace_id"], trace, "{name}");
         assert_eq!(summary["failed"], true);
     }
 }

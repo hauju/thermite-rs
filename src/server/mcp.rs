@@ -473,7 +473,12 @@ impl McpTools {
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
         self.authenticate(&parts).await?;
-        present(traces::recent(self.db(), &input.project, true, None).await)
+        // Older MCP clients only receive structured content for object results.
+        present(
+            traces::recent(self.db(), &input.project, true, None)
+                .await
+                .map(|traces| serde_json::json!({ "traces": traces })),
+        )
     }
 
     #[tool(
