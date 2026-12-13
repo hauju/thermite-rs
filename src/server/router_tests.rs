@@ -1183,6 +1183,131 @@ fn with_admin_credential(state: &mut AppState, email: &str, password: &str) {
     state.secrets.dummy_password_hash = crypto::hash_secret("not-the-admin-password").unwrap();
 }
 
+/// Only this test installs global state, since the Topcoat pages read it directly.
+#[sqlx::test]
+async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
+    let pages = Router::new().fallback_service(topcoat::router::tower::TowerService::new(
+        crate::web::test_router(),
+    ));
+    let base = serve_with_state(pool, pages, |state| {
+        with_admin_credential(state, "admin@example.test", "hunter2");
+        state.config.site = true;
+        state.config.waitlist = true;
+        state.set_global().unwrap();
+    })
+    .await;
+    let http = client();
+    for path in [
+        "/dashboard",
+        "/settings",
+        "/projects",
+        "/projects/api/traces?trace=abc&failed=true",
+    ] {
+        let response = http.get(format!("{base}{path}")).send().await.unwrap();
+        assert!(response.status().is_redirection(), "{path}");
+        let url = response.headers()["location"].to_str().unwrap();
+        let query = url.strip_prefix("/login?").unwrap();
+        assert_eq!(
+            url::form_urlencoded::parse(query.as_bytes())
+                .next()
+                .unwrap()
+                .1,
+            path
+        );
+    }
+    let html = http
+        .get(format!("{base}/login?redirect_url=%2F%2Fexample.org"))
+        .header("Accept-Language", "de")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains(r#"data-redirect="/dashboard""#));
+    assert!(html.contains(r#"autocomplete="one-time-code""#));
+    assert!(html.contains("/auth/session/otp/verify"));
+    assert!(html.contains("Warteliste"));
+    assert!(html.contains(r#"href="/legal/imprint""#));
+
+    let callback = "http://localhost:9999/callback";
+    server::oauth::store::insert_client(
+        &AppState::global().db,
+        uuid::Uuid::new_v4(),
+        "test",
+        &[callback.into()],
+        None,
+    )
+    .await
+    .unwrap();
+    let consent = http
+        .get(format!("{base}/oauth/authorize"))
+        .query(&[
+            ("response_type", "code"),
+            ("client_id", "test"),
+            ("redirect_uri", callback),
+            ("code_challenge", "abc"),
+            ("code_challenge_method", "S256"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(consent.status(), 303);
+    fn session_cookie(response: &reqwest::Response) -> String {
+        response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    }
+    let cookie = session_cookie(&consent);
+    let auth_post = |step: &str, cookie: &str| {
+        http.post(format!("{base}/auth/session/{step}"))
+            .header("Origin", "http://localhost:8099")
+            .header("cookie", cookie)
+    };
+
+    let resume = "/oauth/authorize/resume";
+    auth_post("start", &cookie)
+        .json(&serde_json::json!({ "email": "admin@example.test", "redirect_url": resume }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let login = auth_post("password/verify", &cookie)
+        .json(&serde_json::json!({ "email": "admin@example.test", "password": "hunter2" }))
+        .send()
+        .await
+        .unwrap();
+    // Sign-in rotates the session ID, including when terms are pending.
+    let cookie = session_cookie(&login);
+    let get = |path: &str| http.get(format!("{base}{path}")).header("cookie", &cookie);
+    let login = login.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(login["needs_tos_acceptance"], true);
+    assert_eq!(get(resume).send().await.unwrap().status(), 303);
+    let html = get("/login").send().await.unwrap().text().await.unwrap();
+    assert!(html.contains(r#"data-start="tos""#));
+    assert!(html.contains("/auth/session/accept-tos"));
+    let settings = get("/settings").send().await.unwrap();
+    assert!(settings.status().is_redirection());
+
+    let accepted = auth_post("accept-tos", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(accepted["redirect_url"], resume);
+    let consent = get(resume).send().await.unwrap().text().await.unwrap();
+    assert!(consent.contains("/oauth/authorize/decision"));
+    let signed_in = get("/login?redirect_url=/settings").send().await.unwrap();
+    assert_eq!(signed_in.headers()["location"], "/settings");
+}
+
 /// Both `otp: false` and `password: true` matter: the page has no emailed-code branch to
 /// offer, and needs to be told the password field is worth rendering.
 #[sqlx::test]

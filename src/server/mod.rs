@@ -10,6 +10,7 @@ pub mod db;
 pub mod demo_events;
 pub mod demo_feed;
 pub mod demo_login;
+mod email;
 pub mod health;
 pub mod llms;
 pub mod mcp;

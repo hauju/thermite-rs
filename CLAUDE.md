@@ -9,7 +9,7 @@ report into it, events are grouped into issues, and both a server-rendered dashb
 server read the same data — so a coding agent can diagnose a bug with the same information a human
 sees.
 
-Built on Topcoat 0.10 (Rust, server-rendered — there is no WASM client and no `dx`), PostgreSQL
+Built on Topcoat 0.12.1 (Rust, server-rendered — there is no WASM client and no `dx`), PostgreSQL
 and rmcp. Thermite is its own identity provider: sign-in needs no external IdP.
 
 ## Commands
@@ -24,7 +24,7 @@ just prepare                  # regenerate .sqlx after changing app SQL
 just safelist                 # regenerate the oxidt-auth Tailwind safelist after a bump
 ```
 
-`just serve` needs `cargo install topcoat-cli --version 0.10.0 --locked`, and `BASE_URL` in `.env`
+`just serve` needs `cargo install topcoat-cli --version 0.12.1 --locked`, and `BASE_URL` in `.env`
 must be `http://localhost:3000`: sign-in checks request origins against it.
 
 ### CI checks (must pass before merge)
@@ -58,9 +58,12 @@ migrations/             one sequence for the whole workspace
 ```
 
 Auth (local sign-in, sessions, the login page), crypto and smtp come from
-[oxidt-kit](https://github.com/oxidt/oxidt-kit) as git dependencies pinned by tag
-(`auth = { package = "oxidt-auth", ... }` — renamed so call sites stay `auth::`). The login page
-is oxidt-auth's own Topcoat component (`auth::topcoat::local_login_page`).
+[oxidt-kit](https://github.com/oxidt/oxidt-kit) as pinned git dependencies
+(`auth = { package = "oxidt-auth", ... }` — renamed so call sites stay `auth::`). Thermite embeds
+`auth::topcoat::local_login_page` for sign-in. If a hosted user reloads while terms are pending,
+the shared `ferriskey_login_page` widget reopens just the terms step on the same local auth router.
+OAuth consent and web pages both require `UserSession::data()` to succeed. Sign-in emails use the
+login locale (English or German) and share the alert email layout in `src/server/email.rs`.
 
 **`thermite-core` knows nothing about sessions, OAuth or rendering.** It exposes two routers and the
 application decides how each is exposed:
@@ -510,9 +513,9 @@ The issue page links releases and in-app frames into the project's `repo_url`
 is a git SHA — a forge can show a file at a revision, not at `1.4.2`, and a link to `main` would
 point at code that has moved since the crash.
 
-Charts are inline SVG (`src/web/components.rs`) — bars over a fixed bucket count with no axes
-or interaction, where a charting dependency would be more code than the shapes. A non-zero bucket
-always gets a visible sliver so "rare" never renders identically to "never".
+Charts use inline SVG (`src/web/components.rs`). A non-zero bucket always gets a visible sliver.
+The project board also shows the same stored and dropped event counts in a collapsible table
+with UTC timestamps. On mobile the chart stays hidden and the table remains available.
 
 **Every URL previews with a share card.** `web::meta` writes the Open Graph / Twitter tags:
 `share_meta` in every document (site name, locale, `og:image` with its declared size and alt, the

@@ -499,11 +499,7 @@ async fn stats_card(
                         slug: slug
                     )
                 </div>
-                // Desktop only. On a phone the card above plus the filters put the first issue
-                // a screen and a half down; the chart is context, not the triage.
-                <div class="hidden sm:block">
-                    rate_chart(series: &stats.series, resolution: &stats.resolution)
-                </div>
+                rate_chart(series: &stats.series, resolution: &stats.resolution)
             </div>
         </div>
     })

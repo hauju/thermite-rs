@@ -26,7 +26,7 @@ just serve                    # topcoat dev on http://localhost:3000: dashboard,
 ```
 
 You need a Rust toolchain (the version in `rust-toolchain.toml`), the Topcoat CLI
-(`cargo install topcoat-cli --version 0.10.0 --locked`), [Bun](https://bun.sh) and
+(`cargo install topcoat-cli --version 0.12.1 --locked`), [Bun](https://bun.sh) and
 [just](https://github.com/casey/just). Keep `BASE_URL` in `.env` on `http://localhost:3000`:
 sign-in checks request origins against it. PostgreSQL comes from `compose.yaml` on host port 5433, so it
 will not collide with any other Postgres you have running.

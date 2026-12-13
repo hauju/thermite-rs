@@ -38,9 +38,36 @@ use topcoat::{
 // classes.
 topcoat::icon::iconify::include!("lucide");
 
+fn routes() -> topcoat::router::RouterBuilder {
+    module_router!().discover()
+}
+
+// Exercise the real pages without requiring a separate asset bundle for the test binary.
+#[cfg(test)]
+pub(crate) fn test_router() -> Router {
+    use topcoat::asset::{AssetConfig, Manifest, ManifestEntry, RawAsset};
+
+    let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let manifest = Manifest {
+        version: 1,
+        assets: RawAsset::find_in_binary(&binary)
+            .into_iter()
+            .map(|asset| ManifestEntry {
+                id: asset.id(),
+                file: asset.path().to_owned(),
+                hash: String::new(),
+                content_type: "text/plain".into(),
+            })
+            .collect(),
+    };
+    routes()
+        .assets(AssetConfig::hosted_at("/assets", manifest))
+        .layer(RuntimeLayer::new())
+        .build()
+}
+
 pub fn router() -> Router {
-    module_router!()
-        .discover()
+    routes()
         .assets(AssetBundle::load().expect("Asset bundle; run `topcoat asset bundle`"))
         // After the app's own layers: the runtime turns reruns into GETs.
         .layer(RuntimeLayer::new())

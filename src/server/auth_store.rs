@@ -3,6 +3,7 @@ use uuid::Uuid;
 use crate::models::user::UserEntity;
 use crate::server::state::AppState;
 use crate::server::user;
+use auth::locale::Locale;
 use auth::types::{AuthTosAcceptance, AuthUser, NewAuthUser};
 use auth::{AuthEmailSender, AuthError, AuthResult, AuthUserStore};
 
@@ -244,6 +245,17 @@ impl AuthEmailSender for AppEmailSender {
         code: &str,
         expires_in_minutes: u32,
     ) -> AuthResult<()> {
+        self.send_verification_code_localized(to_email, code, expires_in_minutes, Locale::En)
+            .await
+    }
+
+    async fn send_verification_code_localized(
+        &self,
+        to_email: &str,
+        code: &str,
+        expires_in_minutes: u32,
+        locale: Locale,
+    ) -> AuthResult<()> {
         let smtp_config = smtp::SmtpConfig {
             from: self.config.from.clone(),
             host: self.config.host.clone(),
@@ -261,14 +273,9 @@ impl AuthEmailSender for AppEmailSender {
             .parse()
             .map_err(|e| AuthError::BadRequest(format!("Invalid email: {e}")))?;
 
-        let body = format!(
-            "<h2>Your verification code</h2>\
-             <p>Your code is: <strong>{code}</strong></p>\
-             <p>This code expires in {expires_in_minutes} minutes.</p>"
-        );
-
+        let (subject, body) = super::email::sign_in(code, expires_in_minutes, locale);
         let email = smtp::Email::builder(to_mailbox)
-            .subject("Your verification code")
+            .subject(subject)
             .body(body)
             .build();
 

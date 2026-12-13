@@ -37,6 +37,8 @@ fn messages_carry_what_a_reader_needs_and_escape_markup() {
     assert!(!body.contains("bad <input>"), "unescaped payload text");
     assert!(body.contains("http://localhost:8099/issues/42"));
     assert!(body.contains("production"));
+    assert!(body.contains("Thermite</strong>"));
+    assert!(body.contains("handler.rs in handle"));
 
     let payload = payload(&alert, "http://localhost:8099");
     assert_eq!(payload["url"], "http://localhost:8099/issues/42");

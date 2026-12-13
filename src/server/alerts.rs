@@ -321,17 +321,14 @@ fn email_body(alert: &Alert, base_url: &str) -> String {
         .map(|culprit| format!("<p><code>{}</code></p>", escape(culprit)))
         .unwrap_or_default();
 
-    format!(
-        "<h2>{}: {}</h2>\
-         <p>{}</p>\
-         {}\
-         <p><a href=\"{}\">Open in Thermite</a></p>",
-        kind_label(alert),
-        escape(&alert.title),
+    let heading = format!("{}: {}", kind_label(alert), escape(&alert.title));
+    let body = format!(
+        r#"<p>{}</p>{culprit}
+<p style="margin:24px 0 0;"><a href="{}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#171717;color:#fff;text-decoration:none;">Open in Thermite</a></p>"#,
         facts.join(" · "),
-        culprit,
-        issue_url(alert, base_url),
-    )
+        escape(&issue_url(alert, base_url)),
+    );
+    super::email::layout(auth::locale::Locale::En, &heading, &body)
 }
 
 fn payload(alert: &Alert, base_url: &str) -> serde_json::Value {

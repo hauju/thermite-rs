@@ -47,6 +47,7 @@ pub struct AuthorizeQuery {
 pub async fn authorize(
     state: AppState,
     session: Session,
+    user: auth::UserSession,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
     let (Some(client_id), Some(redirect_uri)) = (q.client_id.clone(), q.redirect_uri.clone())
@@ -91,11 +92,11 @@ pub async fn authorize(
         return error_page("Could not start authorization.");
     }
 
-    render_consent_or_login(&state, &session, &client, &pending.redirect_uri).await
+    render_consent_or_login(&state, &session, user, &client, &pending.redirect_uri).await
 }
 
 /// `GET /oauth/authorize/resume` — re-entry point after the login redirect.
-pub async fn resume(state: AppState, session: Session) -> Response {
+pub async fn resume(state: AppState, session: Session, user: auth::UserSession) -> Response {
     let pending: Option<PendingAuthorize> = session.get(PENDING_KEY).await.ok().flatten();
     let Some(pending) = pending else {
         return error_page(
@@ -106,7 +107,7 @@ pub async fn resume(state: AppState, session: Session) -> Response {
         Ok(Some(c)) => c,
         _ => return error_page("Unknown client_id."),
     };
-    render_consent_or_login(&state, &session, &client, &pending.redirect_uri).await
+    render_consent_or_login(&state, &session, user, &client, &pending.redirect_uri).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,6 +120,7 @@ pub struct DecisionForm {
 pub async fn decision(
     state: AppState,
     session: Session,
+    user: auth::UserSession,
     headers: HeaderMap,
     Form(form): Form<DecisionForm>,
 ) -> Response {
@@ -133,15 +135,15 @@ pub async fn decision(
     }
 
     let pending: Option<PendingAuthorize> = session.get(PENDING_KEY).await.ok().flatten();
-    let _ = session.remove::<PendingAuthorize>(PENDING_KEY).await;
     let Some(pending) = pending else {
         return error_page("No pending authorization.");
     };
 
-    let logged_in = current_user(&session).await;
-    let Some(user) = logged_in else {
+    let Ok(user) = user.data() else {
         return Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response();
     };
+
+    let _ = session.remove::<PendingAuthorize>(PENDING_KEY).await;
 
     if form.decision != "approve" {
         return redirect_error(
@@ -193,22 +195,15 @@ pub async fn decision(
 // Helpers
 // ---------------------------------------------------------------------------
 
-async fn current_user(session: &Session) -> Option<auth::LoggedInData> {
-    session
-        .get(auth::session::LOGGED_IN_USER_SESSION_KEY)
-        .await
-        .ok()
-        .flatten()
-}
-
 async fn render_consent_or_login(
     state: &AppState,
     session: &Session,
+    user: auth::UserSession,
     client: &OAuthClientEntity,
     redirect_uri: &str,
 ) -> Response {
-    match current_user(session).await {
-        Some(user) => {
+    match user.data() {
+        Ok(user) => {
             let csrf = crypto::generate_csrf_token().unwrap_or_default();
             if session.insert(CSRF_KEY, &csrf).await.is_err() {
                 return error_page("Could not render consent.");
@@ -225,7 +220,7 @@ async fn render_consent_or_login(
 
             consent_page(client, &user.email, &csrf, redirect_uri, seen_before)
         }
-        None => Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response(),
+        Err(_) => Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response(),
     }
 }
 

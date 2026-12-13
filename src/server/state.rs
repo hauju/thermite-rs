@@ -48,11 +48,14 @@ impl AppState {
             thermite_ingest,
         };
 
-        APP_STATE
-            .set(state.clone())
-            .map_err(|_| AppError::Internal("AppState already initialized".to_string()))?;
-
+        state.set_global()?;
         Ok(state)
+    }
+
+    pub(crate) fn set_global(&self) -> Result<(), AppError> {
+        APP_STATE
+            .set(self.clone())
+            .map_err(|_| AppError::Internal("AppState already initialized".to_string()))
     }
 
     /// Get a reference to the global AppState.

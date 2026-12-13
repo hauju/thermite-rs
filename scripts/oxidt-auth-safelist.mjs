@@ -18,7 +18,7 @@ try {
   const version = readFileSync(resolve(auth, 'Cargo.toml'), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
   if (!version) throw new Error('Expected an explicit oxidt-auth version');
   const tokens = new Set();
-  for (const page of ['src/topcoat/login_page.rs', 'src/topcoat/local_login.js']) {
+  for (const page of ['src/topcoat/login_page.rs', 'src/topcoat/local_login.js', 'src/topcoat/ferriskey_login.rs', 'src/topcoat/ferriskey_login.js']) {
     const source = readFileSync(resolve(auth, page), 'utf8');
     for (const match of source.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
       for (const token of match[1].split(/\s+/)) {
@@ -31,7 +31,7 @@ try {
 
   Shared login-page classes are listed here for the app stylesheet.
   this file is an @source in tailwind.css. Regenerate with \`just safelist\`
-  whenever the oxidt-auth tag changes.
+  whenever the oxidt-auth pin changes.
 -->
 `;
   writeFileSync(resolve(root, 'safelist-oxidt-auth.html'), header + '<div class="' + [...tokens].sort().join(' ') + '"></div>\n');

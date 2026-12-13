@@ -27,7 +27,7 @@ connectors both work against the same contract.
 
 ```
 thermite/
-  src/                    Topcoat 0.10 app: server-rendered pages, docs, auth, OAuth-for-MCP, /mcp
+  src/                    Topcoat 0.12.1 app: server-rendered pages, docs, auth, OAuth-for-MCP, /mcp
   crates/thermite-core/   ingest, grouping, digest, and the queries everything reads
   migrations/             one database, one migration sequence
 ```

@@ -221,11 +221,14 @@ pub async fn rate_chart(cx: &Cx, series: &[StatBucket], resolution: &str) -> Res
     let view_box = format!("0 0 100 {height}");
     Ok(view! {
         if series.is_empty() {
-            <div class="h-[96px] flex items-center justify-center text-subtle text-sm">
+            <div
+                class="hidden h-[96px] sm:flex items-center justify-center text-subtle text-sm"
+            >
                 "No data"
             </div>
         } else {
-            <div>
+            // Keep the issue list near the top on mobile. Exact counts remain available below.
+            <div class="hidden sm:block">
                 <div class="relative">
                     <svg
                         width="100%"
@@ -282,6 +285,36 @@ pub async fn rate_chart(cx: &Cx, series: &[StatBucket], resolution: &str) -> Res
                     }
                 </div>
             </div>
+            <details>
+                <summary class="cursor-pointer text-sm font-medium py-1">
+                    "Show event counts as a table"
+                </summary>
+                <div class="max-h-72 overflow-auto mt-2">
+                    <table class="table table-sm table-pin-rows tabular-nums">
+                        <caption class="sr-only">
+                            "Stored and dropped events by time"
+                        </caption>
+                        <thead>
+                            <tr>
+                                <th scope="col">"Time (UTC)"</th>
+                                <th scope="col" class="text-right">"Stored"</th>
+                                <th scope="col" class="text-right">"Dropped"</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            for (_, _, _, b, when) in &bars {
+                                <tr>
+                                    <th scope="row">
+                                        <time datetime=(&b.bucket)>(when)</time>
+                                    </th>
+                                    <td class="text-right">(b.count)</td>
+                                    <td class="text-right">(b.dropped)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </details>
         }
     })
 }
@@ -312,6 +345,27 @@ fn tick_date(rfc3339: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{sparkline_bars, tick_date, tick_time};
+
+    #[tokio::test]
+    async fn chart_table_shows_exact_counts_and_utc_times() {
+        use super::{Cx, StatBucket, rate_chart, view};
+        use topcoat::view::ViewExt;
+
+        let cx = &Cx::new();
+        let series = [StatBucket {
+            bucket: "2026-08-25T14:00:00+00:00".into(),
+            count: 42,
+            dropped: 3,
+        }];
+        let html = view! { rate_chart(series: &series, resolution: "1h") }
+            .single()
+            .await
+            .unwrap()
+            .render(cx);
+        let table = html.split_once("<tbody>").unwrap().1;
+        assert!(table.contains("25 Aug 14:00"));
+        assert!(table.contains(">42</td>") && table.contains(">3</td>"));
+    }
 
     #[test]
     fn ticks_slice_rfc3339_without_parsing() {
