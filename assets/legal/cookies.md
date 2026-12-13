@@ -9,7 +9,7 @@
 
 This Cookie Policy explains how **Hauke Jung** ("we," "us," or "our") uses cookies and similar technologies on **Thermite** (the "Service").
 
-The short version: we use **one cookie**, it keeps you signed in, and there is nothing else. Our web analytics (Umami, self-hosted) are **cookieless** and use no local storage at all, and we run no advertising or marketing trackers and no third-party tracking scripts. That is why you see no cookie banner — there is no non-essential storage to ask you about.
+The short version: we use **one cookie**, it keeps you signed in, and there is nothing else. Our web analytics (Oxidt Analytics, operated by us in the EU) are **cookieless** and use no local storage at all, and we run no advertising or marketing trackers and no third-party tracking scripts. That is why you see no cookie banner — there is no non-essential storage to ask you about.
 
 This policy should be read together with our [Privacy Policy](https://thermite.rs/legal/privacy).
 
@@ -48,9 +48,9 @@ The `theme` value is listed for completeness because §25 TDDDG covers storage o
 | Service | Purpose | EU Data Residency | Policy |
 |---------|---------|-------------------|--------|
 | **FerrisKey** | User authentication and login management | Self-hosted on our own infrastructure | Covered by our Privacy Policy (no third-party processor) |
-| **Umami** | Web analytics: page views and referrers | Self-hosted on our own infrastructure | Covered by our Privacy Policy (no third-party processor) |
+| **Oxidt Analytics** | Web analytics: page views and referrers, passed on by our server with your IP address, which is not stored | Operated by us, servers in the EU | Covered by our Privacy Policy (no third-party processor) |
 
-Both run on our own servers, so neither involves an external party and neither sets a third-party cookie. Umami sets **no cookie at all** and stores no identifier on your device: it derives the country and a daily-rotating visitor hash from your IP address and user agent in passing, and stores neither. Its script is served from our own domain. No payment provider, third-party analytics vendor or CDN is embedded in the Service.
+Both run on our own servers, so neither involves an external party and neither sets a third-party cookie. Oxidt Analytics sets **no cookie at all** and stores no identifier on your device: it derives the country and a visitor hash, under a salt deleted daily, from your IP address and user agent in passing, and stores neither. Its script is served from thermite.rs. No payment provider, third-party analytics vendor or CDN is embedded in the Service.
 
 Note that error reports submitted by your applications reach us through a direct API call from your server or client SDK — **that path uses no cookies at all**, only a DSN key. Nothing about error ingestion places storage on an end user's device.
 

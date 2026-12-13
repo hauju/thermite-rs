@@ -195,17 +195,7 @@ on the [development setup page](/docs/getting-started/installation#environment-v
 
     `SMTP_HOST` is the switch, and it buys two things: alert email, and a six-digit sign-in code
     as an alternative way in. The code is enough on its own, so an instance may configure SMTP
-    and no admin credential at all. With neither — and no FerrisKey — boot fails, naming what to
-    set.
-  </Accordion>
-  <Accordion title="FerrisKey OIDC instead of local sign-in">
-    Setting `FERRISKEY_URL` is the whole switch: Thermite then authenticates people against
-    [FerrisKey](https://ferriskey.dev) over OIDC instead of signing them in itself, and
-    `FERRISKEY_REALM`, `FERRISKEY_CLIENT_ID` and `FERRISKEY_CLIENT_SECRET` become required. That
-    mode also requires SMTP, because its own login mails a verification code.
-
-    For a deployment that already runs an identity provider — see
-    [Authentication](/docs/guides/authentication).
+    and no admin credential at all. With neither, boot fails, naming what to set.
   </Accordion>
   <Accordion title="The marketing site">
     `THERMITE_SITE=true` also serves thermite.rs's landing page, `/pricing` and the legal pages
@@ -213,14 +203,10 @@ on the [development setup page](/docs/getting-started/installation#environment-v
     application, `/` redirects to `/dashboard` and those paths answer `404`. The docs,
     `/llms.txt` and the product itself are unaffected either way.
   </Accordion>
-  <Accordion title="Web analytics (Umami)">
-    - `UMAMI_HOST` — base URL of **your own** [Umami](https://umami.is) instance
-    - `UMAMI_WEBSITE_ID` — the id Umami issued for this site
-
-    The tracker is proxied from your own origin (`/stats.js` and `/api/send`), because the
-    ad-block lists carry `umami.*` hostnames. Both are read at runtime and with either unset the
-    page carries no tracker tag and the server calls nothing — the published image is the same
-    one everybody pulls.
+  <Accordion title="Web analytics">
+    None. A self-hosted instance carries no tracker and the server calls nowhere — the published
+    image is the same one everybody pulls. `ANALYTICS_SITE` and `ANALYTICS_KEY` count
+    thermite.rs's own visits and are read only with `THERMITE_SITE=true`.
   </Accordion>
   <Accordion title="Retention and quota">
     - `THERMITE_RETENTION_DAYS` (default `90`) and `THERMITE_MAX_EVENTS_PER_PROJECT` (default

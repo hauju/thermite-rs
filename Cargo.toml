@@ -28,8 +28,8 @@ tracing = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 
 [dependencies]
-# Framework
-dioxus = { version = "0.7.10", features = ["router", "fullstack"] }
+# Framework: every page is rendered on the server by Topcoat; there is no browser build.
+topcoat = { version = "=0.12.1", features = ["tower", "icon-iconify"] }
 
 # Serialization
 serde = { workspace = true }
@@ -50,28 +50,23 @@ tracing-subscriber = { version = "0.3.2", default-features = false, features = [
 # Date/time
 chrono = { workspace = true }
 
-# Icons
-dioxus-free-icons = { version = "0.10.0", features = ["lucide"] }
-
-# Query-string encoding for the issue list's filters (see `routes::IssueFilters`).
+# Percent-encoding the return path a sign-in redirect carries.
 percent-encoding = "2.3"
 
 # Documentation
-dioxus-docs-kit = { version = "0.10.2", default-features = false }
+topcoat-docs-kit = { git = "https://github.com/oxidt/oxidt-docs-kit", tag = "v0.13.0" }
 
-# Workspace crates
-auth = { package = "dx-auth", git = "https://github.com/hauju/dx-kit.git", tag = "dx-auth-v0.11.1", optional = true }
-crypto = { package = "dx-crypto", git = "https://github.com/hauju/dx-kit.git", tag = "dx-crypto-v0.1.0", optional = true }
-smtp = { package = "dx-smtp", git = "https://github.com/hauju/dx-kit.git", tag = "dx-smtp-v0.1.0", optional = true }
-# Self-hosted Umami analytics: the same-origin tracker proxy (/stats.js, /api/send). The tag
-# itself is injected into the SSR shell by server::seo, from UMAMI_WEBSITE_ID.
-umami = { package = "dx-umami", git = "https://github.com/hauju/dx-kit.git", tag = "dx-umami-v0.1.0", features = ["server"], optional = true }
+# Workspace crates, aliased so call sites stay `auth::`, `crypto::`, `smtp::`.
+auth = { package = "oxidt-auth", git = "https://github.com/oxidt/oxidt-kit.git", rev = "21fbbe89d985dc62009006865503db9d309f6c3e", optional = true }
+crypto = { package = "oxidt-crypto", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-crypto-v0.1.1", optional = true }
+smtp = { package = "oxidt-smtp", git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-smtp-v0.1.1", optional = true }
 # Ingest, grouping, and the queries the dashboard and the MCP tools both read.
 thermite-core = { path = "crates/thermite-core", optional = true }
 
 # Server dependencies
-sqlx = { version = "0.8", default-features = false, features = [
-    "runtime-tokio-rustls",
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
     "postgres",
     "uuid",
     "chrono",
@@ -81,9 +76,9 @@ sqlx = { version = "0.8", default-features = false, features = [
 ], optional = true }
 uuid = { version = "1", features = ["v4", "serde"], optional = true }
 axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt", "time", "signal", "macros"], optional = true }
-tower-sessions = { version = "0.14", features = ["signed"], optional = true }
-tower-sessions-sqlx-store = { version = "0.15", features = ["postgres"], optional = true }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "signal", "macros", "sync"], optional = true }
+tower-sessions = { version = "0.15", features = ["signed"], optional = true }
+tower-sessions-sqlx-store = { version = "0.16", features = ["postgres"], optional = true }
 tower-http = { version = "0.7", features = ["compression-br", "compression-gzip", "trace"], optional = true }
 governor = { version = "0.10", features = ["std"], optional = true }
 dotenvy = { version = "0.15", optional = true }
@@ -91,11 +86,11 @@ secrecy = { version = "0.10", optional = true }
 hex = { version = "0.4", optional = true }
 url = { version = "2.5", optional = true }
 async-trait = { version = "0.1", optional = true }
-rustls = { version = "0.23", default-features = false, features = ["ring"], optional = true }
-# Alert webhook delivery (server::alerts).
-reqwest = { version = "0.12", default-features = false, features = [
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"], optional = true }
+# Alert webhook delivery (server::alerts), and the Oxidt Analytics relay and crawler report.
+reqwest = { version = "0.13", default-features = false, features = [
     "json",
-    "rustls-tls",
+    "rustls",
 ], optional = true }
 
 # MCP server (Streamable HTTP transport). rmcp 3 negotiates every protocol version from
@@ -107,7 +102,9 @@ rmcp = { version = "3.0", features = [
 ], optional = true }
 schemars = { version = "1.2", optional = true }
 # The shared setup_project / verify_setup response shape, so agents learn it once across apps.
-oxidt-agent-setup = { git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-agent-setup-v0.2.0", optional = true }
+agent-setup = { version = "1", optional = true }
+# The SEP-2127 Server Card and AI Catalog served by server::card.
+oxidt-mcp-card = { git = "https://github.com/oxidt/oxidt-kit.git", tag = "oxidt-mcp-card-v0.1.0", optional = true }
 
 # Optional observability
 # Self-reporting: thermite watches itself with its own SDK. Sized to what ingest actually reads,
@@ -116,14 +113,11 @@ thermite-sdk = { path = "crates/thermite-sdk", features = [
     "tracing-layer",
 ], optional = true }
 
-# Web dependencies
-gloo-timers = { version = "0.4.0", features = ["futures"], optional = true }
-
 [features]
-default = ["web"]
-web = ["dioxus/web", "auth/web", "dep:gloo-timers", "dioxus-docs-kit/web"]
+# No browser build: the server feature is the whole app. Kept as a feature so the
+# `cfg(feature = "server")` gates on the data layer keep compiling unchanged.
+default = ["server"]
 server = [
-    "dioxus/server",
     "dep:sqlx",
     "dep:uuid",
     "dep:axum",
@@ -138,20 +132,22 @@ server = [
     "dep:url",
     "dep:async-trait",
     "dep:auth",
-    "auth/server",
-    # Local sign-in: an instance with no identity provider verifies an env-configured admin
+    "auth/axum",
+    # Reads the login state from Topcoat pages, and renders the login page.
+    "auth/topcoat",
+    # Local sign-in: thermite is its own identity provider. It verifies an env-configured admin
     # password itself, and owns its passkeys (`local-login` implies `passkey-rp`).
     "auth/local-login",
     "dep:crypto",
     "dep:smtp",
-    "dep:umami",
     "dep:thermite-core",
     "dep:thermite-sdk",
     "dep:rustls",
     "dep:reqwest",
     "dep:rmcp",
     "dep:schemars",
-    "dep:oxidt-agent-setup",
+    "dep:agent-setup",
+    "dep:oxidt-mcp-card",
 ]
 
 [dev-dependencies]
@@ -160,7 +156,7 @@ server = [
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 # The HTTP tests drive a real server on a loopback port rather than calling
 # handlers directly, so the middleware stack is exercised as deployed.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 # Drives the router without binding a socket, for the tests that do not need one.
 tower = { version = "0.5", features = ["util"] }
 # The compatibility proof: an unmodified Sentry client pointed at our ingest endpoint, and the
@@ -180,6 +176,9 @@ sentry_sdk = { package = "sentry", version = "0.49", default-features = false, f
 flate2 = "1"
 
 [build-dependencies]
-dioxus-docs-kit-build = "0.10.2"
+# The docs bundle format topcoat-docs-kit reads; from the same repository so the two agree.
+oxidt-docs-kit-build = { git = "https://github.com/oxidt/oxidt-docs-kit", tag = "v0.13.0" }
+# Stages the vendored Lucide icon set (`icons/`) for `topcoat::icon::iconify::include!`.
+topcoat = { version = "=0.12.1", default-features = false, features = ["icon-iconify"] }
 # Renders assets/legal/*.md into OUT_DIR at build time (see build.rs).
 markdown = "1.0.0"

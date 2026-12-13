@@ -146,7 +146,7 @@ impl AuthUserStore for AppAuthUserStore {
         Ok(())
     }
 
-    /// Records which terms version the user accepted, and when — what dx-auth reads back on
+    /// Records which terms version the user accepted, and when — what oxidt-auth reads back on
     /// the next login to decide whether to ask again.
     async fn update_tos_acceptance(&self, user_id: &str, tos: AuthTosAcceptance) -> AuthResult<()> {
         let id = Uuid::parse_str(user_id)
@@ -178,7 +178,7 @@ impl AuthUserStore for AppAuthUserStore {
     }
 
     /// The one credential thermite owns itself: `THERMITE_ADMIN_EMAIL` + `THERMITE_ADMIN_PASSWORD`,
-    /// hashed once at boot and never stored anywhere. dx-auth treats a `true` here as
+    /// hashed once at boot and never stored anywhere. oxidt-auth treats a `true` here as
     /// authorization by itself, so this must answer for exactly that one address.
     ///
     /// The comparison runs against a dummy hash when the address is not the admin's: an Argon2
@@ -218,7 +218,7 @@ impl AuthUserStore for AppAuthUserStore {
 /// Implements `AuthEmailSender` using the smtp crate.
 ///
 /// Built only when SMTP is configured: without it there is no emailed code to offer, and
-/// dx-auth's `AuthState` takes the sender as an `Option` for exactly that case.
+/// oxidt-auth's `AuthState` takes the sender as an `Option` for exactly that case.
 pub struct AppEmailSender {
     config: crate::server::config::SmtpConfig,
     user: secrecy::SecretString,

@@ -104,7 +104,7 @@ fn severity_from_name(name: &str) -> i32 {
 
 /// A 64-bit field, which OTLP/JSON writes as a decimal string. Some encoders send a number
 /// regardless, which is readable up to 2^53 and is accepted rather than refused.
-fn nanos(record: &Value, key: &str) -> Option<u64> {
+pub(super) fn nanos(record: &Value, key: &str) -> Option<u64> {
     match record.get(key)? {
         Value::String(digits) => digits.parse().ok().filter(|nanos| *nanos > 0),
         Value::Number(number) => number.as_u64().filter(|nanos| *nanos > 0),
@@ -131,7 +131,7 @@ fn array<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 }
 
 /// `[{"key": …, "value": {"stringValue": …}}, …]` flattened to a map.
-fn attributes(attributes: Option<&Value>) -> std::collections::BTreeMap<String, Value> {
+pub(super) fn attributes(attributes: Option<&Value>) -> std::collections::BTreeMap<String, Value> {
     let Some(Value::Array(entries)) = attributes else {
         return Default::default();
     };

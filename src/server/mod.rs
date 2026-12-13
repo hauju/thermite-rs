@@ -1,8 +1,11 @@
 pub mod alerts;
+pub mod analytics_relay;
 pub mod api_auth;
 pub mod api_key;
 pub mod auth_store;
+pub mod card;
 pub mod config;
+pub mod crawl_report;
 pub mod db;
 pub mod demo_events;
 pub mod demo_feed;

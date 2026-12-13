@@ -1,7 +1,11 @@
-# Ignore everything by default
-*
-
-# Only include the pre-built dx bundle output (built in CI before docker build),
-# staged per architecture as dist/<arch> so a multi-platform build can pick the
-# binary compiled for the platform it is building.
-!dist/
+# The build context is the source tree, minus what the build makes or must never see.
+target
+node_modules
+dist
+assets/tailwind.css
+.git
+.env
+.env.*
+!.env.example
+seo
+.playwright-mcp

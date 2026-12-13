@@ -27,15 +27,15 @@ connectors both work against the same contract.
 
 ```
 thermite/
-  src/                    Dioxus 0.7 app: pages, docs, auth, OAuth-for-MCP, /mcp
+  src/                    Topcoat 0.10 app: server-rendered pages, docs, auth, OAuth-for-MCP, /mcp
   crates/thermite-core/   ingest, grouping, digest, and the queries everything reads
   migrations/             one database, one migration sequence
 ```
 
-Auth (local sign-in or FerrisKey OIDC, sessions, login UI), crypto and smtp are shared
-[dx-kit](https://github.com/hauju/dx-kit) crates, pinned by git tag. Self-hosting needs no
-identity provider and no SMTP: set `THERMITE_ADMIN_EMAIL` and `THERMITE_ADMIN_PASSWORD` and
-sign in.
+Auth (sign-in, sessions, passkeys, login page), crypto and smtp are shared
+[oxidt-kit](https://github.com/oxidt/oxidt-kit) crates, pinned by git tag. Thermite is its own
+identity provider, so self-hosting needs no identity provider and no SMTP: set
+`THERMITE_ADMIN_EMAIL` and `THERMITE_ADMIN_PASSWORD` and sign in.
 
 `thermite-core` knows nothing about sessions, OAuth or rendering. It exposes two routers and the
 application decides how they are exposed:
@@ -43,12 +43,12 @@ application decides how they are exposed:
 - **Ingest** authenticates with a DSN public key and must stay reachable by anything on the
   internet. It carries no session and no API key.
 - **The read and triage API** ships *unauthenticated* from the crate; the app wraps it in the same
-  `oat_` API key / FerrisKey JWT check as everything else. Inverting that would drag sessions and
+  `oat_` API key check as everything else. Inverting that would drag sessions and
   OAuth into the ingest crate.
 
 ## Stack
 
-**Dioxus · axum · Postgres · sqlx.** No Redis/Valkey, no message broker, no worker pool.
+**Topcoat · axum · Postgres · sqlx.** No Redis/Valkey, no message broker, no worker pool.
 
 Bugsink's central claim is that a queue and broker are unnecessary for this workload; in Rust the
 margin is wider still. Ingest authenticates, parses, groups and writes to Postgres *before*
@@ -76,31 +76,31 @@ Running the published image instead: [Self-hosting](https://thermite.rs/docs/get
 
 ```bash
 docker compose up -d          # Postgres + Mailpit
-cp .env.example .env          # DATABASE_URL, BASE_URL, SESSION_SECRET, THERMITE_ADMIN_*
-dx serve                      # the app: dashboard, docs, ingest, /api/v1, /mcp
+just bootstrap                # .env with a fresh SESSION_SECRET; set THERMITE_ADMIN_*
+just serve                    # topcoat dev on :3000 — dashboard, docs, ingest, /api/v1, /mcp
 ```
 
 Create an API key in Settings, then a project:
 
 ```bash
-curl -X POST localhost:8080/api/v1/projects \
+curl -X POST localhost:3000/api/v1/projects \
   -H "Authorization: Bearer $TOKEN" \
   -d '{"slug":"my-app","name":"My App"}'
-# → { "id": 1, "slug": "my-app", "dsn": "http://<key>@localhost:8080/1" }
+# → { "id": 1, "slug": "my-app", "dsn": "http://<key>@localhost:3000/1" }
 ```
 
 Point an SDK at the printed DSN and you are collecting:
 
 ```rust
-let _guard = sentry::init("http://<key>@localhost:8080/1");
+let _guard = sentry::init("http://<key>@localhost:3000/1");
 sentry::capture_message("it broke", sentry::Level::Error);
 ```
 
 Then read it back:
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/projects/my-app/issues
-curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/v1/issues/1
+curl -H "Authorization: Bearer $TOKEN" localhost:3000/api/v1/projects/my-app/issues
+curl -H "Authorization: Bearer $TOKEN" localhost:3000/api/v1/issues/1
 ```
 
 ## Ingest API (Sentry-compatible)
@@ -415,7 +415,7 @@ Thermite is self-consistent.
 
 The application crate uses the compile-time-checked `query!` macros with committed `.sqlx` metadata,
 so a fresh clone builds with no database running. After changing any SQL there, run
-`cargo sqlx prepare -- --no-default-features --features server`.
+`cargo sqlx prepare` (`just prepare`).
 
 `thermite-core` deliberately does **not**: its SQL is assembled from shared column-list constants
 (`ISSUE_COLUMNS`, `EVENT_COLUMNS`), and the macros only accept literal strings. Inlining those

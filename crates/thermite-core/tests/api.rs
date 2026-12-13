@@ -982,7 +982,7 @@ async fn event_bounds_wait_for_the_first_event(db: PgPool) {
 
     let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
     assert_eq!(
-        projects::event_bounds(&db, "demo").await.unwrap(),
+        projects::event_bounds(&db, "demo", None).await.unwrap(),
         (None, None)
     );
 
@@ -996,8 +996,17 @@ async fn event_bounds_wait_for_the_first_event(db: PgPool) {
         ),
     )
     .await;
-    let (first, last) = projects::event_bounds(&db, "demo").await.unwrap();
+    let (first, last) = projects::event_bounds(&db, "demo", None).await.unwrap();
     assert!(first.is_some() && last.is_some());
 
-    assert!(projects::event_bounds(&db, "missing").await.is_err());
+    // Events before `since` do not count; a later `since` than the last event sees nothing.
+    let later = last.unwrap() + chrono::Duration::seconds(1);
+    assert_eq!(
+        projects::event_bounds(&db, "demo", Some(later))
+            .await
+            .unwrap(),
+        (None, None)
+    );
+
+    assert!(projects::event_bounds(&db, "missing", None).await.is_err());
 }

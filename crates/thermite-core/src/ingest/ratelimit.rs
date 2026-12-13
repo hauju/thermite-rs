@@ -43,7 +43,12 @@ impl RateLimiter {
     /// Called once per *event*, not per request: an envelope may carry many events, and charging
     /// per envelope let one request cost the quota of one while storing hundreds.
     pub fn check(&self, project_id: i64) -> Result<(), u64> {
-        self.check_at(project_id, now_secs())
+        self.check_batch(project_id, 1)
+    }
+
+    /// Reject an oversized batch without charging for its first few spans.
+    pub(super) fn check_batch(&self, project_id: i64, count: u32) -> Result<(), u64> {
+        self.check_at(project_id, now_secs(), count)
     }
 
     /// Whether the project is already at its limit, charging nothing.
@@ -68,7 +73,7 @@ impl RateLimiter {
         }
     }
 
-    fn check_at(&self, project_id: i64, now: u64) -> Result<(), u64> {
+    fn check_at(&self, project_id: i64, now: u64, count: u32) -> Result<(), u64> {
         let Some(limit) = self.per_minute else {
             return Ok(());
         };
@@ -83,13 +88,13 @@ impl RateLimiter {
             *window = Window { minute, count: 0 };
         }
 
-        if window.count >= limit {
+        if count > limit - window.count {
             // Seconds remaining in this window, and never 0 — a `Retry-After: 0` invites an
             // immediate retry that would just be rejected again.
             return Err(60 - (now % 60).min(59));
         }
 
-        window.count += 1;
+        window.count += count;
         Ok(())
     }
 }
@@ -117,27 +122,27 @@ mod tests {
     fn allows_up_to_the_limit_then_rejects() {
         let limiter = RateLimiter::new(Some(2));
 
-        assert!(limiter.check_at(1, 100).is_ok());
-        assert!(limiter.check_at(1, 100).is_ok());
-        assert!(limiter.check_at(1, 100).is_err());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_err());
     }
 
     #[test]
     fn quota_is_per_project() {
         let limiter = RateLimiter::new(Some(1));
 
-        assert!(limiter.check_at(1, 100).is_ok());
-        assert!(limiter.check_at(1, 100).is_err());
-        assert!(limiter.check_at(2, 100).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_err());
+        assert!(limiter.check_at(2, 100, 1).is_ok());
     }
 
     #[test]
     fn window_rolls_over_into_the_next_minute() {
         let limiter = RateLimiter::new(Some(1));
 
-        assert!(limiter.check_at(1, 100).is_ok());
-        assert!(limiter.check_at(1, 100).is_err());
-        assert!(limiter.check_at(1, 160).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_err());
+        assert!(limiter.check_at(1, 160, 1).is_ok());
     }
 
     #[test]
@@ -145,9 +150,9 @@ mod tests {
         let limiter = RateLimiter::new(Some(0));
 
         // 10s into the minute, so 50s remain.
-        assert_eq!(limiter.check_at(1, 70), Err(50));
+        assert_eq!(limiter.check_at(1, 70, 1), Err(50));
         // Last second of the minute still asks for a 1s wait rather than 0.
-        assert_eq!(limiter.check_at(1, 119), Err(1));
+        assert_eq!(limiter.check_at(1, 119, 1), Err(1));
     }
 
     #[test]
@@ -158,19 +163,19 @@ mod tests {
         assert_eq!(limiter.exhausted_at(1, 100), None);
         // Asking must not itself consume quota, or the pre-flight check would spend the budget
         // it exists to protect.
-        assert!(limiter.check_at(1, 100).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
         assert_eq!(limiter.exhausted_at(1, 100), None);
-        assert!(limiter.check_at(1, 100).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
 
         // 100s is 40s into the minute, so 20s remain — the same backoff `check` would report.
         assert_eq!(limiter.exhausted_at(1, 100), Some(20));
-        assert_eq!(limiter.check_at(1, 100), Err(20));
+        assert_eq!(limiter.check_at(1, 100, 1), Err(20));
     }
 
     #[test]
     fn a_stale_window_is_not_reported_as_exhausted() {
         let limiter = RateLimiter::new(Some(1));
-        assert!(limiter.check_at(1, 100).is_ok());
+        assert!(limiter.check_at(1, 100, 1).is_ok());
         assert_eq!(limiter.exhausted_at(1, 100), Some(20));
 
         // The next minute starts clean, so a pre-flight check must not reject on last minute's

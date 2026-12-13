@@ -95,6 +95,40 @@ async fn llms_txt_is_served_without_authentication(pool: PgPool) {
     );
 }
 
+/// SEP-2127 discovery is public like `/llms.txt`: a client holding only the domain reads the
+/// catalog, finds the card for `/mcp`, and can fetch it again from its reserved location.
+#[sqlx::test]
+async fn the_ai_catalog_and_server_card_are_served_without_authentication(pool: PgPool) {
+    let base = serve(pool).await;
+    let catalog = client()
+        .get(format!("{base}/.well-known/ai-catalog.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(catalog.status(), 200);
+    assert_eq!(
+        catalog.headers()["content-type"],
+        "application/ai-catalog+json"
+    );
+    assert_eq!(catalog.headers()["access-control-allow-origin"], "*");
+    let catalog: serde_json::Value = catalog.json().await.unwrap();
+    let card = &catalog["entries"][0]["data"];
+    assert_eq!(card["remotes"][0]["url"], "http://localhost:8099/mcp");
+    assert_eq!(card["version"], env!("CARGO_PKG_VERSION"));
+
+    let hosted = client()
+        .get(format!("{base}/mcp/server-card"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hosted.status(), 200);
+    assert_eq!(
+        hosted.headers()["content-type"],
+        "application/mcp-server-card+json"
+    );
+    assert_eq!(&hosted.json::<serde_json::Value>().await.unwrap(), card);
+}
+
 /// The docs are readable without rendering them: each page as Markdown, and all of them as
 /// one file — the same content the pages are built from.
 #[sqlx::test]
@@ -131,7 +165,7 @@ async fn docs_are_served_as_markdown(pool: PgPool) {
 /// card out from `og:image:width` / `height` before fetching, and a mismatch shows no image.
 #[sqlx::test]
 async fn share_card_is_served_at_its_declared_size(pool: PgPool) {
-    use crate::components::meta::{SHARE_IMAGE_HEIGHT, SHARE_IMAGE_WIDTH};
+    use crate::web::meta::{SHARE_IMAGE_HEIGHT, SHARE_IMAGE_WIDTH};
 
     let base = serve(pool).await;
     let res = client().get(format!("{base}/og.png")).send().await.unwrap();
@@ -150,7 +184,7 @@ async fn share_card_is_served_at_its_declared_size(pool: PgPool) {
 /// which instance they are on.
 #[sqlx::test]
 async fn the_demo_instance_serves_the_demo_card(pool: PgPool) {
-    use crate::components::meta::{SHARE_IMAGE_HEIGHT, SHARE_IMAGE_WIDTH};
+    use crate::web::meta::{SHARE_IMAGE_HEIGHT, SHARE_IMAGE_WIDTH};
 
     let plain = serve(pool.clone()).await;
     let demo = serve_with_state(pool, Router::new(), |state| {
@@ -167,8 +201,9 @@ async fn the_demo_instance_serves_the_demo_card(pool: PgPool) {
     assert_ne!(plain, demo, "the demo instance must serve the demo card");
 }
 
-/// A stand-in for the SSR shell on routes the tests own, so the outbound middleware can be
-/// exercised against a real page response.
+/// A stand-in for the pages on routes the tests own, so the middleware in front of them can be
+/// exercised against a real page response. The real ones need the hashed asset bundle beside
+/// the binary, which a test binary does not have.
 fn shell_routes() -> Router {
     let page =
         || async { axum::response::Html("<!DOCTYPE html><html><head></head><body></body></html>") };
@@ -405,64 +440,6 @@ async fn the_demo_instance_is_noindex_everywhere(pool: PgPool) {
         404,
         "a sitemap of noindex URLs is a contradiction"
     );
-}
-
-/// The SSR shell leaves `<html>` bare; the page goes out with a language, and nothing else
-/// is touched.
-#[sqlx::test]
-async fn the_ssr_shell_gets_a_language(pool: PgPool) {
-    let base = serve_with_state(pool, shell_routes(), |state| state.config.site = true).await;
-    let page = client()
-        .get(format!("{base}/pricing"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(page.status(), 200);
-    let html = page.text().await.unwrap();
-    assert!(
-        html.starts_with("<!DOCTYPE html><html lang=\"en\">"),
-        "{html}"
-    );
-    let robots = client()
-        .get(format!("{base}/robots.txt"))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(robots.starts_with("User-agent: *"), "{robots}");
-}
-
-/// The analytics tag is runtime configuration, not part of the bundle: the published image is
-/// the same for every self-hoster, so an instance with no website id must ship no tracker and
-/// call nothing.
-#[sqlx::test]
-async fn the_tracker_tag_appears_only_where_a_website_id_is_configured(pool: PgPool) {
-    const ID: &str = "af413d12-39d7-4060-bc8d-6856f5b74ae1";
-    let tag = format!(r#"<script defer src="/stats.js" data-website-id="{ID}"></script>"#);
-
-    let tracked = serve_with_state(pool.clone(), shell_routes(), |state| {
-        state.config.umami_website_id = Some(ID.to_string());
-        state.config.site = true;
-    })
-    .await;
-    let page = |base: String| async move {
-        let res = client()
-            .get(format!("{base}/pricing"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(res.status(), 200);
-        res.text().await.unwrap()
-    };
-    let html = page(tracked).await;
-    assert!(html.contains(&tag), "{html}");
-    assert!(html.contains(&format!("{tag}</head>")), "{html}");
-
-    let html =
-        page(serve_with_state(pool, shell_routes(), |state| state.config.site = true).await).await;
-    assert!(!html.contains("stats.js"), "{html}");
 }
 
 /// Width and height from the PNG header: IHDR is always the first chunk.
@@ -801,6 +778,8 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         "get_event",
         "project_stats",
         "list_monitors",
+        "get_trace",
+        "list_failed_traces",
         "pending_triage",
         "claim_triage",
         "ack_triage",
@@ -811,6 +790,82 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
             names.contains(&expected),
             "missing {expected}: got {names:?}"
         );
+    }
+}
+
+#[sqlx::test]
+async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool) {
+    use serde_json::json;
+    let token = seed_key(&pool).await;
+    let key = "a".repeat(32);
+    let id: i64 = sqlx::query_scalar(
+        "insert into projects (slug,name,public_key) values ('crew','Crew',$1) returning id",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("insert into project_keys (project_id, public_key) values ($1,$2)")
+        .bind(id)
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let base = serve(pool).await;
+    let trace = "1".repeat(32);
+    let res = client()
+        .post(format!("{base}/api/{id}/otlp/v1/traces"))
+        .bearer_auth(&key)
+        .json(&json!({"resourceSpans":[{"scopeSpans":[{"spans":[{
+            "traceId":trace,"spanId":"2".repeat(16),"name":"oxidt.ci.attempt",
+            "startTimeUnixNano":"100","endTimeUnixNano":"150","status":{"code":2}
+        }]}]}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let url = format!("{base}/api/v1/projects/crew/traces/{trace}");
+    assert_eq!(
+        client()
+            .get(&url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client()
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let session = mcp_handshake(&base, &token, "2025-06-18").await;
+    for (name, args) in [
+        ("list_failed_traces", json!({"project":"crew"})),
+        ("get_trace", json!({"project":"crew","trace_id":trace})),
+    ] {
+        let (_, _, response) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}),
+        )
+        .await;
+        let result = &response.unwrap()["result"]["structuredContent"];
+        let summary = if name == "get_trace" {
+            &result["summary"]
+        } else {
+            &result["traces"][0]
+        };
+        assert_eq!(summary["trace_id"], trace, "{name}");
+        assert_eq!(summary["failed"], true);
     }
 }
 
@@ -842,7 +897,7 @@ async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
     assert_eq!(again["created"], false);
     assert_eq!(again["env"][0]["value"], first["env"][0]["value"]);
 
-    let verify = call(3, "verify_setup", serde_json::json!({ "project": "acme" }));
+    let verify = call(3, "verify_setup", serde_json::json!({ "id": "acme" }));
     let (_, _, body) = mcp_call(&base, &token, Some(&session), verify).await;
     let body = &body.expect("no payload")["result"]["structuredContent"];
     assert_eq!(body["status"], "waiting");
@@ -1069,13 +1124,10 @@ async fn demo_login_signs_a_visitor_in_and_returns_them_to_where_they_were(pool:
 // ── Local sign-in (no identity provider) ────────────────────────────────────
 
 /// Configure a state the way an instance with only `THERMITE_ADMIN_EMAIL` +
-/// `THERMITE_ADMIN_PASSWORD` boots: no FerrisKey, no SMTP, the password hashed once.
+/// `THERMITE_ADMIN_PASSWORD` boots: no SMTP, the password hashed once.
 fn with_admin_credential(state: &mut AppState, email: &str, password: &str) {
-    state.config.sign_in = crate::server::config::SignInMode::Local;
-    state.config.ferriskey = None;
     state.config.smtp = None;
     state.config.admin_email = Some(email.to_string());
-    state.jwks = None;
     state.secrets.admin_password_hash = Some(crypto::hash_secret(password).unwrap());
     state.secrets.dummy_password_hash = crypto::hash_secret("not-the-admin-password").unwrap();
 }

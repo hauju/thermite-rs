@@ -132,26 +132,27 @@ pub async fn for_project(
     // The newest bucket comes from the database clock so it lines up with the ones `date_trunc`
     // produced at ingest, even if this process's clock has drifted.
     let unit = if window.daily() { "day" } else { "hour" };
-    let (latest,): (DateTime<Utc>,) =
-        sqlx::query_as(&format!("select date_trunc('{unit}', now())"))
-            .fetch_one(db)
-            .await?;
+    let (latest,): (DateTime<Utc>,) = sqlx::query_as("select date_trunc($1, now())")
+        .bind(unit)
+        .fetch_one(db)
+        .await?;
     let oldest = latest - window.step() * ((window.buckets() - 1) as i32);
 
     let ids: Vec<i64> = releases.iter().map(|(id, _, _)| *id).collect();
-    let rows: Vec<(i64, DateTime<Utc>, i64, i64, i64, i64)> = sqlx::query_as(&format!(
-        "select release_id, {} as at,
+    let rows: Vec<(i64, DateTime<Utc>, i64, i64, i64, i64)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select release_id, {} as at,
                 sum(sessions)::bigint, sum(errored)::bigint,
                 sum(crashed)::bigint,  sum(abnormal)::bigint
            from session_counts
           where release_id = any($1) and bucket >= $2
           group by release_id, at",
-        window.trunc()
-    ))
-    .bind(&ids)
-    .bind(oldest)
-    .fetch_all(db)
-    .await?;
+            window.trunc()
+        )))
+        .bind(&ids)
+        .bind(oldest)
+        .fetch_all(db)
+        .await?;
 
     let mut counted = ByRelease::new();
     for (release_id, at, sessions, errored, crashed, abnormal) in rows {

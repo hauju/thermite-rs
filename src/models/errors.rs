@@ -253,6 +253,7 @@ pub struct EventRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventDetail {
     pub event_id: String,
+    pub trace_id: Option<String>,
     pub timestamp: String,
     pub level: String,
     pub platform: Option<String>,
@@ -352,6 +353,16 @@ pub fn thousands(n: i64) -> String {
         out.push(c);
     }
     out
+}
+
+/// An issue title as the pages show it. A message event's stored title is `Log Message: …`,
+/// Sentry's shape and part of what the API returns, but on a page the level icon already says it
+/// is a message — the prefix only pushes the text that tells issues apart off the row.
+pub fn display_title(title: String) -> String {
+    match title.strip_prefix("Log Message: ") {
+        Some(rest) => rest.to_string(),
+        None => title,
+    }
 }
 
 /// DaisyUI colour for a severity, used for badges and chart bars.
@@ -497,7 +508,7 @@ mod convert {
             let issue = item.issue;
             Self {
                 id: issue.id,
-                title: issue.title,
+                title: display_title(issue.title),
                 culprit: issue.culprit,
                 level: issue.level,
                 status: issue.status,
@@ -631,7 +642,7 @@ mod convert {
                 issue_id: d.issue_id,
                 project_slug: d.project_slug,
                 project_name: d.project_name,
-                title: d.title,
+                title: display_title(d.title),
                 level: d.level,
                 attempts: d.attempts,
                 failed_ago: ago(d.failed_at, chrono::Utc::now()),
@@ -647,7 +658,7 @@ mod convert {
                 issue_id: item.issue_id,
                 project_slug: item.project_slug,
                 project_name: item.project_name,
-                title: item.title,
+                title: display_title(item.title),
                 culprit: item.culprit,
                 level: item.level,
                 times_seen: item.times_seen,
@@ -819,7 +830,9 @@ mod convert {
                 .collect();
 
             let context = [
-                group("Tags", Some(&event.tags)),
+                // "This event's", because the rail beside it shows the tags across every event
+                // and two cards both titled "Tags" read as the same data twice.
+                group("This event's tags", Some(&event.tags)),
                 group("User", Some(&event.user)),
                 group("Request", Some(&event.request)),
                 group("Contexts", Some(&event.contexts)),
@@ -831,6 +844,9 @@ mod convert {
 
             Self {
                 event_id: event.event_id.simple().to_string(),
+                trace_id: event.contexts["trace"]["trace_id"]
+                    .as_str()
+                    .and_then(|id| thermite_core::api::traces::valid_id(id, 32)),
                 timestamp: event.timestamp.to_rfc3339(),
                 level: event.level,
                 platform: event.platform,
@@ -957,7 +973,19 @@ mod convert {
 
 #[cfg(test)]
 mod format_tests {
-    use super::thousands;
+    use super::{display_title, thousands};
+
+    #[test]
+    fn a_message_title_loses_only_the_leading_prefix() {
+        assert_eq!(
+            display_title("Log Message: cache miss".into()),
+            "cache miss"
+        );
+        assert_eq!(
+            display_title("TypeError: Log Message: x".into()),
+            "TypeError: Log Message: x"
+        );
+    }
 
     #[test]
     fn groups_digits_in_threes_from_the_right() {

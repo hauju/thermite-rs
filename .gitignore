@@ -4,12 +4,14 @@
 # Rustfmt backup files
 **/*.rs.bk
 
-# Dioxus build output and cache
+# Packaged bundles staged for the Docker image
 /dist
-/.dioxus
 
-# Generated Tailwind CSS (auto-compiled by Dioxus)
+# Generated Tailwind CSS (`just tw`)
 /assets/tailwind.css
+
+# Browser-automation scratch output
+/.playwright-mcp
 
 # Dependencies
 node_modules

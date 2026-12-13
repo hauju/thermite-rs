@@ -117,13 +117,14 @@ fn ingest_paths_are_recognised_and_nothing_else_is() {
     // An OTel collector exports on a schedule and needs the same SDK-readable 429 the envelope
     // endpoints get; the global backstop's plain-text one carries no Retry-After.
     assert!(is_ingest_path("/api/42/otlp/v1/logs"));
+    assert!(is_ingest_path("/api/1/otlp/v1/traces"));
 
     // The read API, and anything else, must stay behind the global backstop.
     assert!(!is_ingest_path("/api/v1/issues"));
     assert!(!is_ingest_path("/api/1x/envelope/"));
     assert!(!is_ingest_path("/api//envelope/"));
     assert!(!is_ingest_path("/api/1/envelope/extra"));
-    assert!(!is_ingest_path("/api/1/otlp/v1/traces"));
+    assert!(!is_ingest_path("/api/1/otlp/v1/metrics"));
     assert!(!is_ingest_path("/health"));
 }
 
@@ -593,8 +594,12 @@ async fn thermite_sdk_frames_survive_into_a_culprit(pool: PgPool) {
         .unwrap();
 
     assert!(
-        culprit.is_some_and(|culprit| culprit.contains("thermite_tests")),
-        "the culprit should name the code that reported, not the reporter"
+        // macOS may resolve the reporting symbol without a source filename.
+        culprit
+            .as_deref()
+            .is_some_and(|name| name.contains("thermite_tests.rs")
+                || name.contains("thermite_sdk_frames_survive_into_a_culprit")),
+        "expected the reporting frame as culprit, got {culprit:?}"
     );
 }
 

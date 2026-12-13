@@ -1,26 +1,5 @@
 use crate::models::AppError;
 
-/// Which login flow this instance runs. Inferred, never configured: `FERRISKEY_URL` decides it,
-/// so there is no second variable that can disagree with the one that matters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignInMode {
-    /// FerrisKey OIDC — what thermite.rs runs.
-    FerrisKey,
-    /// Thermite is its own identity provider: the env-configured admin password, an emailed
-    /// code when SMTP is configured, and passkeys enrolled after the first login.
-    Local,
-}
-
-/// FerrisKey connection details, present only in [`SignInMode::FerrisKey`].
-#[derive(Debug, Clone)]
-pub struct FerrisKeyConfig {
-    pub url: String,
-    /// Public OIDC issuer base URL. Unset: derived from `url`.
-    pub issuer_url: Option<String>,
-    pub realm: String,
-    pub client_id: String,
-}
-
 /// SMTP transport settings, present only when `SMTP_HOST` is configured. The credentials live
 /// in [`Secrets`]; these are the parts that are safe to print.
 #[derive(Debug, Clone)]
@@ -36,17 +15,13 @@ pub struct SmtpConfig {
 pub struct Config {
     pub db_url: String,
     pub base_url: String,
-    /// How people sign in. Derived from the rest of the configuration at load time.
-    pub sign_in: SignInMode,
-    /// `None` in local mode — there is no identity provider to reach.
-    pub ferriskey: Option<FerrisKeyConfig>,
     pub secure_cookies: bool,
     pub trust_proxy_headers: bool,
     /// `None` when no `SMTP_HOST` is set: alerting then delivers to webhooks only, and local
     /// sign-in has no emailed code to offer.
     pub smtp: Option<SmtpConfig>,
     /// Address of the operator who may sign in with `THERMITE_ADMIN_PASSWORD`, lowercased.
-    /// Local mode only; the hash itself is in [`Secrets`].
+    /// The hash itself is in [`Secrets`].
     pub admin_email: Option<String>,
     /// Comma-separated recipients for new-issue/regression alerts. Unset disables email alerts.
     pub alert_email: Option<String>,
@@ -78,9 +53,10 @@ pub struct Config {
     /// Hosted signup is behind a waitlist: the landing and pricing pages collect addresses instead
     /// of sending people to a registration that would refuse them.
     pub waitlist: bool,
-    /// Umami website id. Unset: no tracker tag is written into the page at all — the image is
-    /// public, so an instance nobody configured must phone nowhere.
-    pub umami_website_id: Option<String>,
+    /// Oxidt Analytics site public id (`ANALYTICS_SITE`), and only on the marketing site: the
+    /// image is public, so a self-hosted instance carries no tracker and phones nowhere even
+    /// with the variable set. `None` turns off the tracker, the relay and the crawler report.
+    pub analytics_site: Option<String>,
     /// Size of the interactive pool (dashboard, sessions, API, MCP).
     pub db_max_connections: u32,
     /// Size of the ingest pool — the ceiling on concurrent event digests.
@@ -92,23 +68,12 @@ impl Config {
         let _ = dotenvy::dotenv();
 
         let admin_email = get_env_optional("THERMITE_ADMIN_EMAIL").map(|e| e.trim().to_lowercase());
-        let mode = sign_in_mode(
-            get_env_optional("FERRISKEY_URL").as_deref(),
+        check_sign_in(
             get_env_optional("SMTP_HOST").as_deref(),
             admin_email.as_deref(),
             get_env_optional("THERMITE_ADMIN_PASSWORD").as_deref(),
         )
         .map_err(AppError::Internal)?;
-
-        let ferriskey = match mode {
-            SignInMode::FerrisKey => Some(FerrisKeyConfig {
-                url: get_env("FERRISKEY_URL")?,
-                issuer_url: get_env_optional("FERRISKEY_ISSUER_URL"),
-                realm: get_env("FERRISKEY_REALM")?,
-                client_id: get_env("FERRISKEY_CLIENT_ID")?,
-            }),
-            SignInMode::Local => None,
-        };
 
         let smtp = match get_env_optional("SMTP_HOST") {
             Some(host) => Some(SmtpConfig {
@@ -133,20 +98,18 @@ impl Config {
             None => None,
         };
 
-        match mode {
-            SignInMode::FerrisKey => tracing::info!("sign-in: FerrisKey OIDC"),
-            SignInMode::Local => tracing::info!(
-                admin = admin_email.is_some(),
-                email_code = smtp.is_some(),
-                "sign-in: local (no identity provider)"
-            ),
-        }
+        tracing::info!(
+            admin = admin_email.is_some(),
+            email_code = smtp.is_some(),
+            "sign-in configured"
+        );
 
+        let site = get_env_optional("THERMITE_SITE")
+            .map(|v| v == "true")
+            .unwrap_or(false);
         Ok(Self {
             db_url: get_env("DATABASE_URL")?,
             base_url: get_env("BASE_URL")?,
-            sign_in: mode,
-            ferriskey,
             secure_cookies: get_env_optional("SECURE_COOKIES")
                 .map(|v| v == "true")
                 .unwrap_or(true),
@@ -168,35 +131,29 @@ impl Config {
                 .map(|v| v == "true")
                 .unwrap_or(false),
             demo_url: get_env_optional("THERMITE_DEMO_URL"),
-            site: get_env_optional("THERMITE_SITE")
-                .map(|v| v == "true")
-                .unwrap_or(false),
+            site,
             site_url: get_env_optional("THERMITE_SITE_URL")
                 .map(|v| v.trim_end_matches('/').to_string()),
             waitlist: get_env_optional("THERMITE_WAITLIST")
                 .map(|v| v == "true")
                 .unwrap_or(false),
-            umami_website_id: umami_website_id(get_env_optional("UMAMI_WEBSITE_ID")),
+            analytics_site: analytics_site(site, get_env_optional("ANALYTICS_SITE")),
             db_max_connections: parse_env_or("DATABASE_MAX_CONNECTIONS", 10),
             db_ingest_max_connections: parse_env_or("DATABASE_INGEST_MAX_CONNECTIONS", 10),
         })
     }
 }
 
-/// Decide which login flow this deployment runs, or say exactly what is missing.
+/// Check that someone can sign in at all, or say exactly what is missing.
 ///
-/// The rule is inference, not a switch: `FERRISKEY_URL` set means FerrisKey, unset means
-/// thermite signs people in itself. A mode variable that could disagree with the credentials
-/// actually configured would only ever be a way to boot into a login nobody can complete.
-///
-/// Local mode needs at least one way in — the admin credential, or SMTP for an emailed code.
-/// FerrisKey mode needs SMTP either way: its OTP branch mails the code.
-fn sign_in_mode(
-    ferriskey_url: Option<&str>,
+/// Thermite is its own identity provider, so it needs at least one way in — the admin
+/// credential, or SMTP for an emailed code. Booting without either is a login nobody can
+/// complete.
+fn check_sign_in(
     smtp_host: Option<&str>,
     admin_email: Option<&str>,
     admin_password: Option<&str>,
-) -> Result<SignInMode, String> {
+) -> Result<(), String> {
     // The admin credential is a pair. Half of one is a typo, and silently ignoring it would
     // leave an operator staring at a login that refuses the password they think they set.
     match (admin_email, admin_password) {
@@ -217,42 +174,33 @@ fn sign_in_mode(
         _ => {}
     }
 
-    if ferriskey_url.is_some() {
-        if smtp_host.is_none() {
-            return Err(
-                "FERRISKEY_URL is set but SMTP_HOST is not: the FerrisKey login mails a \
-                 verification code. Configure SMTP, or unset FERRISKEY_URL to sign in with \
-                 THERMITE_ADMIN_EMAIL and THERMITE_ADMIN_PASSWORD instead."
-                    .to_string(),
-            );
-        }
-        return Ok(SignInMode::FerrisKey);
-    }
-
     if admin_email.is_none() && smtp_host.is_none() {
         return Err(
             "no way to sign in is configured: set THERMITE_ADMIN_EMAIL and \
              THERMITE_ADMIN_PASSWORD, or SMTP_HOST (plus SMTP_PORT and SMTP_FROM) for \
-             emailed sign-in codes, or FERRISKEY_URL to authenticate against FerrisKey."
+             emailed sign-in codes."
                 .to_string(),
         );
     }
 
-    Ok(SignInMode::Local)
+    Ok(())
 }
 
-/// The Umami website id, or `None` for a value that is not one. It is interpolated into an
-/// HTML attribute on every page the server renders, so anything outside the id's own alphabet
-/// is refused rather than escaped — a typo in a deployment's environment must not be able to
-/// close the attribute and inject markup.
-fn umami_website_id(value: Option<String>) -> Option<String> {
+/// The Oxidt Analytics site id, or `None` off the marketing site or for a value that is not one.
+/// It is interpolated into an HTML attribute on every page the server renders, so anything
+/// outside the id's own alphabet is refused rather than escaped — a typo in a deployment's
+/// environment must not be able to close the attribute and inject markup.
+fn analytics_site(site: bool, value: Option<String>) -> Option<String> {
+    if !site {
+        return None;
+    }
     let id = value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())?;
     if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Some(id);
     }
-    tracing::warn!("ignoring UMAMI_WEBSITE_ID: expected ASCII letters, digits and '-' only");
+    tracing::warn!("ignoring ANALYTICS_SITE: expected ASCII letters, digits and '-' only");
     None
 }
 
@@ -289,7 +237,6 @@ fn parse_csv_lower(value: Option<String>) -> Vec<String> {
 pub struct Secrets {
     pub session_secret: Vec<u8>,
     pub encryption_key: Option<[u8; 32]>,
-    pub ferriskey_client_secret: Option<String>,
     pub smtp_user: secrecy::SecretString,
     pub smtp_password: secrecy::SecretString,
     /// Argon2 hash of `THERMITE_ADMIN_PASSWORD`, computed once at boot. The plaintext is never
@@ -298,6 +245,9 @@ pub struct Secrets {
     /// A hash of a random string nobody has. `verify_password` runs against it when the address
     /// is not the admin's, so the time a rejection takes does not reveal which address that is.
     pub dummy_password_hash: String,
+    /// `ANALYTICS_KEY`, an Oxidt Analytics API key: lets the relay pass on the visitor's IP and
+    /// the crawler report post hits. Used only alongside `Config::analytics_site`.
+    pub analytics_key: Option<String>,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -344,7 +294,6 @@ impl Secrets {
         Ok(Self {
             session_secret,
             encryption_key,
-            ferriskey_client_secret: get_env_optional("FERRISKEY_CLIENT_SECRET"),
             smtp_user: secrecy::SecretString::from(
                 get_env_optional("SMTP_USER").unwrap_or_default(),
             ),
@@ -353,6 +302,7 @@ impl Secrets {
             ),
             admin_password_hash,
             dummy_password_hash,
+            analytics_key: get_env_optional("ANALYTICS_KEY"),
         })
     }
 }
@@ -372,76 +322,50 @@ fn is_local_smtp_host(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SignInMode, sign_in_mode, umami_website_id};
+    use super::{analytics_site, check_sign_in};
 
-    /// `FERRISKEY_URL` is the whole rule: set means FerrisKey, unset means thermite signs
-    /// people in itself.
     #[test]
-    fn the_identity_provider_decides_the_mode() {
-        assert_eq!(
-            sign_in_mode(Some("http://idp"), Some("smtp"), None, None),
-            Ok(SignInMode::FerrisKey)
-        );
-        // An admin credential alongside FerrisKey changes nothing: production is unaffected.
-        assert_eq!(
-            sign_in_mode(
-                Some("http://idp"),
-                Some("smtp"),
-                Some("a@b.test"),
-                Some("pw")
-            ),
-            Ok(SignInMode::FerrisKey)
-        );
-        assert_eq!(
-            sign_in_mode(None, None, Some("a@b.test"), Some("pw")),
-            Ok(SignInMode::Local)
-        );
+    fn either_way_in_is_enough() {
+        assert_eq!(check_sign_in(None, Some("a@b.test"), Some("pw")), Ok(()));
         // SMTP alone is enough: the emailed code is a way in on its own.
-        assert_eq!(
-            sign_in_mode(None, Some("smtp"), None, None),
-            Ok(SignInMode::Local)
-        );
+        assert_eq!(check_sign_in(Some("smtp"), None, None), Ok(()));
     }
 
     #[test]
     fn a_deployment_nobody_could_log_into_refuses_to_boot() {
-        let err = sign_in_mode(None, None, None, None).unwrap_err();
+        let err = check_sign_in(None, None, None).unwrap_err();
         assert!(err.contains("THERMITE_ADMIN_EMAIL"), "{err}");
         assert!(err.contains("SMTP_HOST"), "{err}");
-        assert!(err.contains("FERRISKEY_URL"), "{err}");
     }
 
     /// Half an admin credential is a typo, and ignoring it leaves an operator staring at a
     /// login that refuses the password they think they set.
     #[test]
     fn half_an_admin_credential_names_the_missing_half() {
-        let err = sign_in_mode(None, Some("smtp"), Some("a@b.test"), None).unwrap_err();
+        let err = check_sign_in(Some("smtp"), Some("a@b.test"), None).unwrap_err();
         assert!(err.contains("THERMITE_ADMIN_PASSWORD is not"), "{err}");
 
-        let err = sign_in_mode(None, Some("smtp"), None, Some("pw")).unwrap_err();
+        let err = check_sign_in(Some("smtp"), None, Some("pw")).unwrap_err();
         assert!(err.contains("THERMITE_ADMIN_EMAIL is not"), "{err}");
     }
 
-    /// FerrisKey's own login mails a verification code, so it cannot run without SMTP —
-    /// unchanged from before local mode existed.
     #[test]
-    fn ferriskey_still_requires_smtp() {
-        let err = sign_in_mode(Some("http://idp"), None, Some("a@b.test"), Some("pw")).unwrap_err();
-        assert!(err.contains("SMTP_HOST"), "{err}");
+    fn a_self_hosted_instance_never_loads_analytics() {
+        assert_eq!(analytics_site(false, Some("abc123".to_string())), None);
     }
 
     #[test]
     fn a_website_id_that_could_carry_markup_is_refused() {
         let id = "af413d12-39d7-4060-bc8d-6856f5b74ae1";
         assert_eq!(
-            umami_website_id(Some(format!("  {id}  "))).as_deref(),
+            analytics_site(true, Some(format!("  {id}  "))).as_deref(),
             Some(id)
         );
-        assert_eq!(umami_website_id(Some(String::new())), None);
-        assert_eq!(umami_website_id(None), None);
+        assert_eq!(analytics_site(true, Some(String::new())), None);
+        assert_eq!(analytics_site(true, None), None);
         // The value lands inside an HTML attribute; a quote must never reach it.
         assert_eq!(
-            umami_website_id(Some(r#"x"><script>alert(1)</script>"#.to_string())),
+            analytics_site(true, Some(r#"x"><script>alert(1)</script>"#.to_string())),
             None
         );
     }

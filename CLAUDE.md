@@ -5,38 +5,40 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Project Overview
 
 Thermite is a self-hosted error tracker that speaks Sentry's wire protocol. Unmodified Sentry SDKs
-report into it, events are grouped into issues, and both a Dioxus dashboard and an MCP server read
-the same data — so a coding agent can diagnose a bug with the same information a human sees.
+report into it, events are grouped into issues, and both a server-rendered dashboard and an MCP
+server read the same data — so a coding agent can diagnose a bug with the same information a human
+sees.
 
-Built on Dioxus 0.7 (Rust), PostgreSQL, rmcp, and FerrisKey for OIDC auth where an instance
-wants it — sign-in works with no identity provider at all. The app compiles into two
-binaries via Cargo features: a server (`server`) and a WASM client (`web`).
+Built on Topcoat 0.10 (Rust, server-rendered — there is no WASM client and no `dx`), PostgreSQL
+and rmcp. Thermite is its own identity provider: sign-in needs no external IdP.
 
 ## Commands
 
 ```sh
 docker compose up -d          # PostgreSQL + Mailpit          (just init)
 just bootstrap                # .env with a fresh SESSION_SECRET
-dx serve --addr 0.0.0.0       # dev server, auto-reloads      (just serve)
+just serve                    # topcoat dev on :3000, rebuilds on change
 
 just check                    # fmt + clippy + tests, what CI runs
 just prepare                  # regenerate .sqlx after changing app SQL
+just safelist                 # regenerate the oxidt-auth Tailwind safelist after a bump
 ```
+
+`just serve` needs `cargo install topcoat-cli --version 0.10.0 --locked`, and `BASE_URL` in `.env`
+must be `http://localhost:3000`: sign-in checks request origins against it.
 
 ### CI checks (must pass before merge)
 
 ```sh
 cargo fmt --all --check
+topcoat fmt --check --rustfmt src                              # formats inside view! too
 cargo clippy --workspace --all-targets -- -D warnings
 cargo machete                                                  # unused dependencies
 cargo test --workspace --exclude thermite                      # library crates
-cargo test -p thermite --no-default-features --features server # the app crate
+cargo test -p thermite                                         # the app crate
 ```
 
-The app crate needs `--no-default-features --features server` explicitly: its default feature
-builds the WASM client, which has no tests and cannot reach a database.
-
-Tailwind must be pre-compiled for clippy/CI, since `dx serve` isn't running:
+Tailwind must be pre-compiled for clippy/CI — `asset!` needs the stylesheet to exist:
 
 ```sh
 bun install --frozen-lockfile
@@ -48,19 +50,17 @@ bunx @tailwindcss/cli -i tailwind.css -o assets/tailwind.css
 ### Workspace layout
 
 ```
-src/                    Dioxus app: pages, components, server modules
+src/web/                Topcoat pages; the module tree is the URL tree
+src/server/             axum stack: auth, OAuth, MCP, ingest mounting, sweepers
 crates/thermite-core/   ingest, grouping, digest, and the queries everything reads
 crates/thermite-sdk/    the reporting client, for thermite itself and any app that adopts it
 migrations/             one sequence for the whole workspace
 ```
 
-Auth (local sign-in or FerrisKey OIDC, sessions, login UI), crypto and smtp come from
-[dx-kit](https://github.com/hauju/dx-kit) as git dependencies pinned by tag
-(`auth = { package = "dx-auth", ... }` — renamed so call sites stay `auth::`).
-To change them, edit `~/Projects/dx-kit` with a `[patch]` in a gitignored
-`.cargo/config.toml` here (see dx-kit's README), then cut and push a new tag.
-Thermite's registration allowlist and forwarded-header trust fixes live
-upstream in dx-auth as of v0.3.0.
+Auth (local sign-in, sessions, the login page), crypto and smtp come from
+[oxidt-kit](https://github.com/oxidt/oxidt-kit) as git dependencies pinned by tag
+(`auth = { package = "oxidt-auth", ... }` — renamed so call sites stay `auth::`). The login page
+is oxidt-auth's own Topcoat component (`auth::topcoat::local_login_page`).
 
 **`thermite-core` knows nothing about sessions, OAuth or rendering.** It exposes two routers and the
 application decides how each is exposed:
@@ -71,52 +71,67 @@ application decides how each is exposed:
   same `ApiAuth` check as the rest of the app. Inverting this would drag sessions and OAuth into the
   ingest crate.
 
-Everything that reads issues — the REST API, the MCP tools, the dashboard's server functions — calls
-the same functions in `thermite_core::api::*`. There is no second implementation to drift.
+Everything that reads issues — the REST API, the MCP tools, the dashboard pages — calls the same
+functions in `thermite_core::api::*`. There is no second implementation to drift.
 
-### Authentication modes
+### Authentication
 
-**The mode is inferred, never configured.** `FERRISKEY_URL` set → FerrisKey OIDC (what
-thermite.rs runs, unchanged). Unset → local mode: thermite is its own identity provider, and
-`src/server/router.rs` mounts `auth::local_auth_router` instead of `auth::auth_router` — both own
-`/auth/session/*`, so exactly one is mounted. A separate mode variable could only ever disagree
-with the credentials actually configured, which is a boot into a login nobody can complete.
-
-Local mode needs at least one way in: the admin credential (`THERMITE_ADMIN_EMAIL` +
-`THERMITE_ADMIN_PASSWORD`, both or neither) or SMTP for an emailed code. Neither is a boot error
-naming what to set (`config::sign_in_mode`, a pure function with tests). FerrisKey mode still
-requires SMTP — its OTP branch mails the code.
+Thermite is its own identity provider: `src/server/router.rs` mounts `auth::local_auth_router`
+(`/auth/session/*`, `/auth/passkey/*`, `/auth/logout`). It needs at least one way in: the admin
+credential (`THERMITE_ADMIN_EMAIL` + `THERMITE_ADMIN_PASSWORD`, both or neither) or SMTP for an
+emailed code. Neither is a boot error naming what to set (`config::check_sign_in`, a pure function
+with tests). FerrisKey OIDC was supported once and is gone; `FERRISKEY_*` is no longer read.
 
 Four things to preserve:
 
 - **The admin password is hashed once at boot and the plaintext is dropped** (`crypto::hash_secret`
-  into `Secrets`). Nothing about the credential reaches the database; dx-auth creates the user row
+  into `Secrets`). Nothing about the credential reaches the database; oxidt-auth creates the user row
   on the first successful sign-in, exactly as a verified OTP does. A `true` from
   `AuthUserStore::verify_password` is authorization by itself, so it must answer for that one
   address and no other.
 - **A non-matching address is still verified, against a dummy hash** computed at boot. Argon2 takes
   long enough that returning early would tell an attacker which address the operator configured.
-- **`AppState.jwks` is `None` in local mode**, so a bearer JWT fails closed in `api_auth.rs`
-  rather than being validated against a cache that can never hold a key. `oat_` API keys and the
-  OAuth flow are untouched.
+- **A bearer token is a credential only when it is an `oat_` key** (`api_auth.rs`): with no
+  identity provider there is no issuer to trust, so a JWT is not checked at all. The OAuth flow
+  issues `oat_` tokens, so claude.ai is unaffected.
 - **SMTP is optional everywhere else too.** `AppEmailSender` exists only when `config.smtp` does,
   and `alerts.rs` warns once per claimed alert when a recipient is configured but no transport is —
   settling the row silently would be indistinguishable from an instance nobody configured alerting
   on. Webhooks are unaffected.
 
-Local mode makes thermite its own WebAuthn Relying Party (`auth/local-login` implies
-`passkey-rp`): `src/server/passkey_store.rs` over `user_passkeys`, RP ID derived from `BASE_URL`'s
-host, so moving the instance to another hostname invalidates enrolled passkeys. A passkey enrolled
-after the first login is what turns the admin password into a fallback.
+Thermite is its own WebAuthn Relying Party (`auth/local-login` implies `passkey-rp`):
+`src/server/passkey_store.rs` over `user_passkeys`, RP ID derived from `BASE_URL`'s host, so moving
+the instance to another hostname invalidates enrolled passkeys. Passkeys are enrolled and removed on
+`/settings` (`assets/js/passkey-enroll.js` runs the ceremony); one enrolled after the first login is
+what turns the admin password into a fallback.
 
-### Feature-gated compilation
+### Pages (Topcoat)
 
-Code gated with `#[cfg(feature = "server")]` compiles only for the server; `#[cfg(feature = "web")]`
-only for the WASM client. The `web` feature must propagate to sub-crates (e.g. `auth/web`) for their
-UI components and CSS classes to be included in Tailwind scanning.
+`src/web.rs` is the Topcoat router, mounted as the axum fallback in `main.rs` and passed through
+`server::router::build`, so pages see the same tower-sessions session the auth routes write. The
+module tree is the URL tree: `web/projects/project_slug.rs` serves `/projects/{slug}`
+(`module_param!`), `web/home.rs` serves `/` (`segment!(kind = Group)`).
 
-`thermite-core` is a server-only dependency. Anything crossing the server-function boundary needs a
-plain serde view model in `src/models/errors.rs` — its `From` conversions are behind `cfg(server)`.
+- **Who is asking** comes from `web::ctx`: `require_user` (redirects to `/login?redirect_url=…`, or
+  to `/demo?next=…` with autologin on), `user`, `reader`. The data functions in `errors_data.rs`
+  take the proof as an argument — a `Reader` for the reads that may serve a visitor, the signed-in
+  `LoggedInData` for everything else — so a page cannot call one without deciding first.
+- **Writes are form POSTs** to `#[route(POST "./…")]` handlers that redirect back with a flash
+  (`ctx::done`); `ui::flash_toast` shows it once. No page depends on JavaScript to work. The small
+  scripts in `assets/js/` add conveniences: theme toggle, toasts and copy buttons (`shell.js`),
+  keyboard triage and board refresh (`issues.js`), the section highlight (`issue.js`), the ⌘K
+  palette (`palette.js`, which falls back to a GET form on `/jump`), passkey enrollment.
+- **State lives in the URL**: the issue board's filters and page, the issue page's `?event=N`.
+- **Assets** are `asset!`-declared and served content-hashed under `/_topcoat/assets/` from the
+  bundle next to the binary (`topcoat asset bundle`). The service worker caches only that prefix:
+  the runtime's page reruns are plain GETs and must never come from cache.
+- `view!` gotchas: big pages end with `.boxed()` (debug-build stack); a handler named like a local
+  (`page`, `status`) turns the local into a unit struct — name handlers distinctly; `topcoat fmt`
+  can add a trailing comma inside a macro call in a view, so build `json!` values outside it; the
+  issue page needs `#![recursion_limit = "256"]`.
+
+`thermite-core` is a server-only dependency; `src/models/errors.rs` holds the plain view models the
+pages render, converted from its types.
 
 ### Ingest
 
@@ -438,11 +453,12 @@ Three things to preserve:
 `/dashboard` (all projects with attention flags — new issues, failing cron monitors, dead-lettered
 alerts — read from `api::overview`, counters and rollups only), `/projects`, `/projects/{slug}`,
 `/projects/{slug}/settings` (rename, alert routing, component keys, deletion — configuration lives
-here, the projects list only shows what you copy into an SDK), `/issues/{id}`. Server functions in
-`src/errors_data.rs` call `thermite-core` directly rather than round-tripping through `/api/v1`.
+here, the projects list only shows what you copy into an SDK), `/issues/{id}`, `/playground`,
+`/settings` (display name, API keys, passkeys). The data functions in `src/errors_data.rs` call
+`thermite-core` directly rather than round-tripping through `/api/v1`.
 
 **One project can be public.** `THERMITE_DEMO_PROJECT` names a slug anyone may read without a
-session: `errors_data.rs` decides per request (`reader` / `allow_read`) and every read that can
+session: `errors_data.rs` decides per request (`Reader` / `allow_read`) and every read that can
 serve a visitor checks the project it is about to return — issue- and event-id reads resolve the
 project first. `get_project` withholds the DSN, component keys and alert routing from a visitor;
 writes keep requiring a session, and the pages hide the controls. The MCP and REST surfaces are
@@ -456,8 +472,8 @@ by configuration, so deleting it is a reset, not an outage.
 (`src/server/demo_login.rs`), which signs anyone in as the shared `demo` user and sends them on
 to `?next=` (local paths only, or `/dashboard`). Projects are instance-wide, so every visitor is
 a writer on all of them — that is what demo.thermite.rs is for and what no other instance should
-ever set; the route does not exist without the flag and boot warns. The shell and the login page
-send an anonymous visitor to `/demo` instead of the identity provider while it is on, and
+ever set; the route does not exist without the flag and boot warns. `ctx::require_user` and the
+login page send an anonymous visitor to `/demo` instead of the login form while it is on, and
 `THERMITE_DEMO_URL` points the landing page's "See the live demo" button at that instance.
 
 **Hosted signup can sit behind a waitlist.** `THERMITE_WAITLIST` (`src/waitlist.rs`) turns the
@@ -474,12 +490,10 @@ not a self-hoster's, and nobody links the other three on an instance that is not
 The docs stay on every instance, `.md` twins, `/llms.txt` and `/llms-full.txt` included — a
 self-hoster needs the SDK, MCP and cron pages — and `sitemap.xml` then lists only those, since
 the marketing entries would point at the 404s. It is enforced in `router::build`
-(`site_route`/`marketing_site`, beside `patch_shell`) *before* SSR runs rather than in the Dioxus
-tree, so the landing page is never rendered and never flashes, and the client bundle — built long
-before an operator sets the variable — needs no say in it. The links that led to those pages go
-with them: the login page's "Back" and the docs header's "Home" render only while the flag is on
-(`errors_data::site_enabled`, the `demo_autologin()` pattern), and the dashboard shell's mark
-points at `/dashboard` in both modes. The waitlist form and `THERMITE_DEMO_URL` live on the
+(`site_route`/`marketing_site`) *before* any page renders, so the landing page is never rendered on
+an instance that is only the application. The links that led to those pages go with them: the
+docs header's "Home" renders only while the flag is on (`errors_data::site_enabled`), and the
+dashboard shell's mark points at `/dashboard` in both modes. The waitlist form and `THERMITE_DEMO_URL` live on the
 landing page, so they need no gate of their own. thermite.rs sets it; nothing else should.
 
 **The demo instance is not the marketing site.** `THERMITE_SITE_URL` names the instance that is,
@@ -491,26 +505,21 @@ matched are appended, so it can never redirect anywhere the operator did not nam
 default and what every self-hosted instance wants: sending a self-hoster's visitors to thermite.rs
 is not a behaviour anyone opts into by accident.
 
-Pages use `use_resource` rather than `use_server_future`, deliberately: these are authenticated views
-behind skeletons, and blocking SSR on database queries buys nothing. There is no hydration mismatch
-because both server and client start from `None`.
-
 The issue page links releases and in-app frames into the project's `repo_url`
 (`src/models/repo_links.rs`: commit, compare and blob URLs per forge), and only when the release
 is a git SHA — a forge can show a file at a revision, not at `1.4.2`, and a link to `main` would
 point at code that has moved since the crash.
 
-Charts are inline SVG (`src/components/sparkline.rs`) — bars over a fixed bucket count with no axes
+Charts are inline SVG (`src/web/components.rs`) — bars over a fixed bucket count with no axes
 or interaction, where a charting dependency would be more code than the shapes. A non-zero bucket
 always gets a visible sliver so "rare" never renders identically to "never".
 
-**Every URL previews with a share card.** `components::meta` writes the Open Graph / Twitter tags:
-`ShareMeta` once at the app root (site name, locale, `og:image` with its declared size and alt, the
-card type) and `PageMeta` on the public pages only (title, description, canonical, `og:url`) —
-never both for one property, because scrapers take the first occurrence and a root default would
-override the page. Docs pages get theirs from the docs registry with the kit's `auto_meta` off: it
-would add a second `og:type` and a `summary` card, and cannot write a canonical without an origin
-the client lacks; the cost is the kit's `TechArticle` JSON-LD. Canonicals follow `BASE_URL`, so
+**Every URL previews with a share card.** `web::meta` writes the Open Graph / Twitter tags:
+`share_meta` in every document (site name, locale, `og:image` with its declared size and alt, the
+card type) and `page_meta` on the public pages only (description, canonical, `og:title`, `og:url`)
+— never both for one property, because scrapers take the first occurrence and a site-wide default
+would override the page. Docs pages build theirs from the docs registry rather than the kit's
+`docs_head`. Canonicals follow `BASE_URL`, so
 every instance canonicalises itself, the demo included (a cross-domain canonical beside `noindex`
 is the conflicting signal Google warns about). The image is `GET /og.png` (`server::og`), a fixed
 path so the tags can name it; the demo instance serves `assets/og-demo.png` there instead, so the
@@ -518,41 +527,35 @@ tags are identical everywhere and only the server knows. The tags append
 `?v=SHARE_IMAGE_VERSION` — bump it on every redraw, because the scrapers keep a card for weeks
 and only a new URL reaches a link already shared. `scripts/og.py` writes the SVG sources with the
 type outlined (pango cannot pick weights from the variable Space Grotesk) and `just og` renders
-the PNGs. Dioxus writes head tags at server render only and hydration leaves them alone, so
-`origin()` reads the configuration on the server and returns a placeholder on the client — but
-the client must still mount the same components in the same order, or the hydration entries
-drift.
+the PNGs.
 
 **Only the public pages are indexable.** `server::seo` serves `robots.txt` (crawlers off `/api/`,
 `/mcp`, `/oauth/`, `/health`, `/ready` — never a `Disallow` on anything a person shares, because
 link-preview crawlers honour it and the link would lose its card) and `sitemap.xml` (the marketing
 and legal pages plus every docs page, read from the docs registry; absent on the demo instance).
 The pages behind the login, and every page of the demo instance, carry `X-Robots-Tag: noindex`
-instead, set in the same layer as the hardening headers. The same module patches the SSR shell on
-the way out — `lang="en"` onto its bare `<html>`, and the analytics tag before `</head>` — inside
-the compression layer, and buffering the body, which is free only while SSR streaming stays off,
-rather than carrying a copy of `dx`'s index template. `/` and `/pricing` add
+instead, set in the same layer as the hardening headers. `/` and `/pricing` add
 `SoftwareApplication` JSON-LD sharing one `@id`, with monthly `Offer`s; the pricing offers repeat
 the card literals on purpose, so keep the two in step.
 
-**Analytics is self-hosted Umami** (`dx-umami`), configured by `UMAMI_HOST` and
-`UMAMI_WEBSITE_ID` at runtime and never at compile time: the image on ghcr.io is the one every
-self-hoster pulls, so an instance with both unset must ship no tracker tag and call nowhere. The
-tag is written by the SSR patch middleware rather than rendered from the Dioxus tree — the client
-bundle cannot know an operator's configuration, and a head component that appears conditionally
-drifts the hydration entries under it. The tracker is proxied same-origin at `/stats.js` and
-`/api/send`, because `umami.*` hostnames sit on the standard ad-block lists and a cross-origin tag
-fails invisibly: the page works and the numbers are quietly wrong. thermite.rs and
-demo.thermite.rs each carry their own website id, so the demo's traffic never lands in the
-product's numbers.
+**Analytics is Oxidt Analytics, on thermite.rs only.** `ANALYTICS_SITE` (the site's public id)
+is read at runtime and only with `THERMITE_SITE` on (`Config::analytics_site`): the image on
+ghcr.io is the one every self-hoster pulls, so any other instance — the demo included — ships no
+tracker tag and calls nowhere, whatever its environment says. The tag is written last in
+`<head>` by the documents (`web::analytics::tracker`). With `ANALYTICS_KEY` also set, the
+tracker and its beacons are relayed first-party at `/stats.js` and `/e`
+(`server::analytics_relay`, passing the visitor IP as `x-oxidt-client-ip`), because blockers
+drop `analytics.oxidt.com/api/track` and a blocked beacon fails invisibly; and
+`server::crawl_report` batches crawler and AI-agent requests to `/api/crawl`. The crawl report
+skips `/api/`, `/mcp`, `/oauth`, `/auth/` and the probes: every Sentry SDK and MCP client looks
+automated, and reporting them would bury the crawlers. There are no custom events.
 
 **The docs are readable without rendering them.** `server::seo` serves every docs page as
 Markdown at `/docs/<path>.md` (each page links to its own with `rel="alternate"`) and the whole
 set at `/llms-full.txt`; `/llms.txt` lists both under the MCP orientation. All of it comes from
-the docs registry (`pages::docs::DOCS`), generated the way `dioxus-docs-kit`'s `SeoRouter` would
-— that router stays unmounted, and its `server` feature off, because it also claims `/llms.txt`,
-`/robots.txt` and `/sitemap.xml`, and each of those says more on this instance than the docs
-alone. Merging it would panic at boot on the duplicate routes.
+the docs registry (`web::docs::DOCS`, which `topcoat-docs-kit` renders), the way the kit's own SEO
+routes would — those stay unused, because they also claim `/llms.txt`, `/robots.txt` and
+`/sitemap.xml`, and each of those says more on this instance than the docs alone.
 
 ### Key patterns
 
@@ -561,8 +564,8 @@ alone. Merging it would panic at boot on the duplicate routes.
 - **Router assembly**: every route and layer lives in `src/server/router.rs` so tests drive the same
   stack the binary does. Ordering matters — rate limiting outside the extensions it reads, security
   headers outside the handlers whose errors they must cover.
-- **Server functions**: `#[post("/api/...")]` with an optional `session: auth::UserSession`
-  parameter. `UserSession::data()` takes ownership, so pass the session by value.
+- **Session in axum routes**: the `auth::UserSession` extractor. `UserSession::data()` takes
+  ownership, so pass the session by value. Pages use `web::ctx` instead.
 - **Axum route params**: curly braces `"/api/{id}"`, not `"/api/:id"` — colons panic at runtime in
   Axum 0.8+.
 - **Migrations are immutable once applied**: sqlx records a checksum, so editing an applied file —
@@ -655,52 +658,51 @@ Postgres/Mailpit containers and a default-credential dev database is never expos
 
 ### Docker
 
-The `Dockerfile` compiles nothing — it packages a bundle built outside Docker. CI runs
-`dx bundle --web --release` and the image copies `dist/<arch>` into a slim Debian runtime. Docs,
-`build.rs` output and SQL migrations are embedded in the server binary, so none ship as files. The
-app listens on 8080 with a `HEALTHCHECK` against `/health`. Building the image locally requires
-running `dx bundle --web --release` first and staging the result under `dist/$(dpkg
---print-architecture)`.
+**The `Dockerfile` is the whole build.** A multi-stage `docker build .` installs `topcoat-cli` and
+Bun, builds Tailwind, compiles the server and runs `topcoat asset bundle`, then copies the binary
+and its `assets/` directory into a slim Debian runtime that runs as uid 10001. Migrations, docs and
+the legal pages are embedded in the binary; the hashed assets beside it are the only files. The app
+listens on 8080 (`IP`/`PORT`) with a `HEALTHCHECK` against `/health`. Nothing has to be staged on
+the host first.
 
-**The image is `linux/amd64` and `linux/arm64`, bundled on native runners.** The bundle carries a
-native server binary, so an arm64 image cannot be packaged from an amd64 build; `deploy.yml`
-therefore runs the bundle job twice (`ubuntu-latest`, `ubuntu-24.04-arm`) and a single push job
-builds both platforms from the two staged bundles. The bundles travel as tarballs because the
-artifact upload drops the executable bit off `server`, and QEMU is installed only for the runtime
-image's `apt` layer — nothing of the application is emulated. Published to
+**The image is `linux/amd64` and `linux/arm64`, each built on a native runner.** Compiling Rust
+under QEMU is an order of magnitude slower, so `deploy.yml` runs the Docker build once per
+architecture (`ubuntu-latest`, `ubuntu-24.04-arm`), pushes each by digest, and a final job joins
+the two digests into one multi-platform tag with `buildx imagetools create`. Published to
 `ghcr.io/hauju/thermite` (public, what `compose.demo.yaml` and self-hosters pull) and to
 `vars.REGISTRY` when one is configured.
 
 ### Environment variables
 
 Copy `.env.example` to `.env`. Key variables: `DATABASE_URL`, `BASE_URL`, `SESSION_SECRET` (hex, 64+
-bytes), and one way to sign in — `THERMITE_ADMIN_EMAIL` + `THERMITE_ADMIN_PASSWORD` (local mode),
-the `FERRISKEY_*` set (which selects FerrisKey mode and also needs SMTP), or SMTP alone for
-emailed codes. SMTP (`SMTP_HOST` + `SMTP_PORT` + `SMTP_FROM`, optional `SMTP_USER` /
+bytes), and one way to sign in — `THERMITE_ADMIN_EMAIL` + `THERMITE_ADMIN_PASSWORD`, or SMTP
+for emailed codes. SMTP (`SMTP_HOST` + `SMTP_PORT` + `SMTP_FROM`, optional `SMTP_USER` /
 `SMTP_PASSWORD` / `SMTP_SECURITY`) is otherwise optional. Then optional
 `THERMITE_MAX_ENVELOPE_BYTES` / `THERMITE_RATE_LIMIT_PER_MINUTE`, optional `THERMITE_DSN` +
 `THERMITE_RELEASE` + `ENVIRONMENT` for self-reporting (see "Self-reporting" below), optional
-`UMAMI_HOST` + `UMAMI_WEBSITE_ID` for web analytics and optional `THERMITE_SITE` /
-`THERMITE_SITE_URL` for the marketing pages (both "Dashboard").
+`THERMITE_SITE` / `THERMITE_SITE_URL` for the marketing pages (both "Dashboard"), and
+`ANALYTICS_SITE` + `ANALYTICS_KEY` for thermite.rs's own analytics (read only with the site on).
 
 ### Styling
 
-TailwindCSS 4 + DaisyUI 5, dark theme default. Source scanning is configured in `tailwind.css`;
-Dioxus 0.7+ auto-detects it and runs Tailwind during `dx serve`. Icons via `dioxus-free-icons`
-(Lucide). `safelist-docs-kit.html` and `safelist-dx-auth.html` exist because Tailwind cannot scan classes
-inside `~/.cargo`; regenerate the latter from dx-auth's `login_page.rs` after bumping the crate.
+TailwindCSS 4 + DaisyUI 5, dark theme default, built by `just tw` (and before `topcoat dev` by
+`just serve`). Source scanning is configured in `tailwind.css`. Icons are Lucide through Topcoat's
+iconify support, vendored in `icons/lucide.json` so builds need no network (`lucide::NAME` in
+`view!`); brand marks Lucide no longer ships are inline SVG (`web::site::Brand`).
+`safelist-oxidt-auth.html` exists because Tailwind cannot scan the login page inside `~/.cargo`;
+`just safelist` regenerates it after bumping oxidt-auth. The docs kit ships its own stylesheet
+(`/docs-kit.css`), linked before the app's so the palette wins.
 
-The palette is molten — orange primary, gold secondary, warm charcoal base — after the material
-the product is named for. Two things there are load-bearing rather than taste:
+The look follows cadence: a monochrome base, ink primary buttons (`.btn-primary` in
+`assets/main.css`), Geist and Geist Mono, hairline borders, the chrome/surface split of the app
+shell — and molten orange as the single accent, after the material the product is named for.
+Three things there are load-bearing rather than taste:
 
 - **The warm hues are spaced on purpose**: error ~18° (rose-red) → primary ~47° (orange) →
-  warning ~78° (gold). This is an error tracker, so `btn-primary` sits beside `badge-error` and
-  `fill-error` on nearly every screen; `error` was moved off its old washed brick red precisely
-  so it stops reading as a dimmer primary. `accent` stays cyan as the only cool hue. Closing
-  those gaps makes primary buttons look like danger buttons.
-- **Light-mode primary is a darker orange than dark-mode's.** DaisyUI spends one token on both
-  button fills and `text-primary` link ink, and the vivid orange fails contrast as ink on a
-  near-white page.
+  warning ~78° (gold). This is an error tracker, so the orange accent sits beside `badge-error`
+  and `fill-error` on nearly every screen; closing those gaps makes highlights read as danger.
+- **Light-mode primary is a darker orange than dark-mode's.** One token is both the accent fill
+  and `text-primary` link ink, and the vivid orange fails contrast as ink on a white page.
 - **Light-mode error and warning are darker still, and that is about lightness, not hue.** Hue
   spacing only helps a reader who can see hue; darkening primary for the point above left light
   primary and error 1.03:1 apart in *luminance*, and a deuteranopia simulation collapsed the
@@ -712,7 +714,7 @@ to `base-200`, which is exactly the card surface every page uses — they render
 invisible. Use `badge-neutral` and `btn-outline` on a card. And `form-control` / `label-text` /
 `input-bordered` no longer exist; they are no-ops that happen to lay out correctly today.
 
-The mark (`src/components/logo.rs`, mirrored in `assets/mark.svg`) is a molten triangle around a
+The mark (`web::ui::mark`, mirrored in `assets/mark.svg`) is a molten triangle around a
 white-hot core — the reaction is hottest at its centre. `assets/favicon.svg` and `assets/pwa/*.svg`
 are the icon sources; `just icons` re-renders the `.ico` and `.png`s from them, so the committed
 binaries are never the only copy.
@@ -737,122 +739,3 @@ but nothing maps a plan onto it yet. Wiring billing back means a writer for `use
 plan → quota mapping, and a checkout — in that order.
 
 ---
-
-## Dioxus 0.7 Reference
-
-You are an expert [0.7 Dioxus](https://dioxuslabs.com/learn/0.7) assistant. Dioxus 0.7 changes every
-api in dioxus. Only use this up to date documentation. `cx`, `Scope`, and `use_state` are gone.
-
-### Launching
-
-```rust
-use dioxus::prelude::*;
-
-fn main() {
-    dioxus::launch(App);
-}
-
-#[component]
-fn App() -> Element {
-    rsx! { "Hello, Dioxus!" }
-}
-```
-
-### RSX
-
-```rust
-rsx! {
-    div {
-        class: "container",
-        color: "red",
-        width: if condition { "100%" },
-        "Hello, Dioxus!"
-    }
-    for i in 0..5 {
-        div { "{i}" }
-    }
-    if condition {
-        div { "Condition is true!" }
-    }
-    {children}
-    {(0..5).map(|i| rsx! { span { "Item {i}" } })}
-}
-```
-
-### Assets
-
-```rust
-rsx! {
-    img { src: asset!("/assets/image.png"), alt: "An image" }
-    document::Stylesheet { href: asset!("/assets/styles.css") }
-}
-```
-
-### Components & Props
-
-- Annotate with `#[component]`, function name starts with capital letter.
-- Props must be owned (`String` not `&str`), implement `PartialEq` + `Clone`.
-- Wrap in `ReadOnlySignal` for reactive props.
-- Re-renders when props change or internal reactive state updates.
-
-### State
-
-```rust
-// Local state
-let mut count = use_signal(|| 0);
-let doubled = use_memo(move || count() * 2);
-
-// Read: count() clones, count.read() borrows
-// Write: *count.write() += 1  or  count.with_mut(|c| *c += 1)
-
-// Context API
-use_context_provider(|| Signal::new(value));
-let ctx = use_context::<Signal<T>>();
-```
-
-### Async
-
-```rust
-let data = use_resource(move || async move { fetch().await });
-match data() {
-    Some(value) => rsx! { "{value}" },
-    None => rsx! { "Loading..." },
-}
-```
-
-Reading a resource inside `match` needs `&*data.read_unchecked()` when the arms borrow from it.
-
-### Routing
-
-```rust
-#[derive(Routable, Clone, PartialEq)]
-enum Route {
-    #[layout(NavBar)]
-        #[route("/")]
-        Home {},
-        #[route("/blog/:id")]
-        BlogPost { id: i32 },
-}
-```
-
-### Server Functions
-
-```rust
-#[post("/api/double/:path/&query")]
-async fn double_server(number: i32, path: String, query: i32) -> Result<i32, ServerFnError> {
-    Ok(number * 2)
-}
-```
-
-Server functions with `#[get]` cannot have body parameters beyond state/session — use `#[post]` when
-parameters are needed. Use `#[get("/path")]` only for plain endpoints with no params (like health
-checks or llms.txt).
-
-Route components must be imported with `use` in the file where the `Route` enum is defined
-(`routes.rs`), so the Routable derive macro can find them.
-
-### Hydration
-
-- Prefer `use_server_future` for data that should be server-rendered; `use_resource` is correct when
-  a skeleton is acceptable and you do not want SSR blocked on I/O.
-- Browser-only APIs (e.g. `localStorage`) must go in `use_effect`.

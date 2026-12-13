@@ -1,32 +1,51 @@
-# Packages the pre-built dx web bundle into a slim runtime image. The build
-# itself happens OUTSIDE Docker in CI so cargo/wasm caching works and the
-# runtime image stays tiny. The host never compiles anything.
+# One self-contained build: `docker build .` compiles the server, its Tailwind stylesheet and
+# its hashed asset bundle, then copies the result into a slim runtime image. Nothing has to be
+# staged on the host first, so any machine with Docker can produce the image.
 #
-# Build the bundle first (CI does this):  dx bundle --web --release
-# Migrations (sqlx::migrate!) and docs are embedded into the server binary at
-# compile time, so the runtime image ships neither.
+# Migrations (sqlx::migrate!), the docs and the legal pages are embedded in the binary at
+# compile time; the only files beside it are the content-hashed assets Topcoat serves.
+
+FROM rust:1.99.0-trixie AS build
+
+# The asset bundler, and Bun for the Tailwind build.
+RUN cargo install topcoat-cli --version 0.12.1 --locked
+RUN curl -fsSL https://bun.sh/install | bash
+ENV PATH="/root/.bun/bin:${PATH}"
+
+WORKDIR /app
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+COPY . .
+
+# `.cargo/config.toml` sets SQLX_OFFLINE, so the queries are checked against the committed
+# `.sqlx` metadata and no database is needed here. The cache mounts keep the registry and the
+# target directory across builds; the binary and the bundle are copied out of the target
+# directory before the mount goes away.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    bunx @tailwindcss/cli -i tailwind.css -o assets/tailwind.css \
+    && cargo build --release -p thermite \
+    && topcoat asset bundle --release --package thermite \
+    && mkdir -p /out \
+    && cp target/release/thermite /out/server \
+    && cp -r target/release/assets /out/assets
+
 FROM debian:trixie-slim
 
 RUN apt-get update && export DEBIAN_FRONTEND=noninteractive \
     && apt-get -y install --no-install-recommends \
     ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 app
 
-# The Dioxus server binary reads these; bind 0.0.0.0 to be reachable in a container.
+# The server reads these; bind 0.0.0.0 to be reachable in a container.
 ENV PORT=8080
 ENV IP=0.0.0.0
 
-# Pre-built dx bundle output, one per architecture — the bundle carries a native
-# server binary, so the platform being built picks its own. CI stages them (see
-# .github/workflows/deploy.yml); a local build stages one by hand:
-#
-#   dx bundle --web --release
-#   mkdir -p dist/$(dpkg --print-architecture)
-#   cp -a target/dx/thermite/release/web/. dist/$(dpkg --print-architecture)/
-ARG TARGETARCH
-COPY dist/${TARGETARCH} /usr/local/app
-
+# The binary loads its asset bundle from ./assets next to itself.
+COPY --from=build /out /usr/local/app
 WORKDIR /usr/local/app
+USER app
 
 EXPOSE 8080
 

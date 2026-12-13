@@ -144,9 +144,44 @@ fifty.
 | `POST /api/{project_id}/envelope/` | The modern endpoint. Everything in the table above. |
 | `POST /api/{project_id}/store/` | A bare event payload, for older SDKs. |
 | `POST /api/{project_id}/otlp/v1/logs` | OTLP log records. Error-severity records become events; the rest are counted and dropped. |
+| `POST /api/{project_id}/otlp/v1/traces` | OTLP spans in JSON or Protobuf. |
 
 Credentials are resolved from `?sentry_key=`, then `X-Sentry-Auth`, then the envelope's own `dsn`
 header — whichever your SDK happens to use.
+
+## Distributed traces
+
+Open **Projects → Traces** to see a timeline or find a trace by its 32-digit ID.
+Use the same Thermite project for every service participating in the trace.
+For Crew and Oxidt CI, set both variables on both services. Replace `42` with
+the numeric project ID at the end of the DSN.
+
+```sh
+OXIDT_OTLP_TRACES_URL=https://thermite.example.com/api/42/otlp/v1/traces
+OXIDT_OTLP_TOKEN=your_project_dsn_public_key
+```
+
+BotHub uses `BOTHUB_OTLP_TRACES_URL` and `BOTHUB_OTLP_TOKEN`. The traces endpoint
+accepts the project DSN public key as a bearer token. This key grants write access
+only. A collector is optional.
+
+Send a Sentry event with `contexts.trace.trace_id` or an OTLP error log with
+`traceId` to link an issue. A failed span marks the trace as failed, even
+if a later attempt succeeds. Spans alone do not open issues.
+
+Keep service and operation names free of sensitive data. Thermite stores
+these names and timing, IDs, status, task number, reported token counts and USD
+cost. It discards prompts, status messages and other attributes. Missing usage
+appears as a dash. Send usage once per operation to avoid counting the same work
+at both parent and child level.
+
+The limit is 1,024 spans and 2 MiB decoded per request. Traces have a separate
+per-minute allowance set by `THERMITE_RATE_LIMIT_PER_MINUTE`. Retries with the
+same project, trace ID and span ID are deduplicated. The hourly sweep keeps
+24 hours of normal traces and seven days of failed traces from the last receipt,
+subject to a shorter event retention setting and a budget of 100,000 spans per
+project. Old traces are evicted as a unit. The timeline shows the first 1,024
+spans and totals for the whole trace.
 
 ## Recommended settings
 
@@ -161,7 +196,7 @@ header — whichever your SDK happens to use.
     Staging noise and production incidents share an issue stream otherwise, and the dashboard's
     environment filter has nothing to filter on.
   </Accordion>
-  <Accordion title="Turn tracing off">
+  <Accordion title="Turn Sentry transaction sampling off when using OTLP">
     `traces_sample_rate=0` / `tracesSampleRate: 0`. Transactions cost no quota — they are dropped
     on arrival — but sampling them still spends CPU and bandwidth on both ends producing something
     nothing reads.

@@ -132,19 +132,29 @@ pub async fn all(db: &PgPool, config: &Config) -> AppResult<Vec<ProjectSummary>>
 pub type EventBounds = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
 /// When a project first and last received an event, or `None` if it never has. Read from issues:
-/// every accepted event creates or touches one, and issues survive retention.
-pub async fn event_bounds(db: &PgPool, slug: &str) -> AppResult<EventBounds> {
+/// every accepted event creates or touches one, and issues survive retention. With `since`, only
+/// issues touched at or after it count, so a reused project's old events do not verify a new
+/// install; an issue that straddles `since` reports `since` as its first event.
+pub async fn event_bounds(
+    db: &PgPool,
+    slug: &str,
+    since: Option<DateTime<Utc>>,
+) -> AppResult<EventBounds> {
     let row: Option<EventBounds> = sqlx::query_as(
         "select min(i.first_seen), max(i.last_seen)
-           from projects p left join issues i on i.project_id = p.id
+           from projects p
+           left join issues i on i.project_id = p.id
+                             and ($2::timestamptz is null or i.last_seen >= $2)
           where p.slug = $1
           group by p.id",
     )
     .bind(slug)
+    .bind(since)
     .fetch_optional(db)
     .await?;
 
-    row.ok_or(AppError::NotFound)
+    row.map(|(first, last)| (first.map(|f| since.map_or(f, |s| f.max(s))), last))
+        .ok_or(AppError::NotFound)
 }
 
 /// The slug of a project by id, so a detail view can link back to its list.

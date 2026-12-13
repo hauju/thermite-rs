@@ -43,6 +43,10 @@ pub fn routes(state: ThermiteState) -> Router<ThermiteState> {
         // OTLP logs, for services already instrumented with OpenTelemetry. Same credential and
         // same quota as the endpoints above; see `ingest::otlp`.
         .route("/api/{project_id}/otlp/v1/logs", post(otlp::logs_endpoint))
+        .route(
+            "/api/{project_id}/otlp/v1/traces",
+            post(otlp::traces::endpoint),
+        )
         .layer(RequestBodyLimitLayer::new(max_body))
         // Browser SDKs send cross-origin, so preflight has to succeed and the backoff headers have
         // to be readable by JavaScript or the SDK cannot honor them.
@@ -90,7 +94,7 @@ async fn envelope_endpoint(
     )
     .await?;
 
-    let body = decode_body(&state, &headers, &body)?;
+    let body = decode_body(state.config.max_envelope_bytes, &headers, &body)?;
     let parsed = envelope::parse(&body).map_err(|e| AppError::BadRequest(e.to_string()))?;
 
     // Fall back to the envelope's event id so the response carries something meaningful even for an
@@ -295,7 +299,7 @@ async fn store_endpoint(
         return Err(e);
     }
 
-    let body = decode_body(&state, &headers, &body)?;
+    let body = decode_body(state.config.max_envelope_bytes, &headers, &body)?;
     let mut payload: Value = match serde_json::from_slice(&body) {
         Ok(payload) => payload,
         Err(e) => {
@@ -340,13 +344,8 @@ fn accepted(event_id: Option<Uuid>) -> impl IntoResponse {
     (StatusCode::OK, axum::Json(json!({ "id": id })))
 }
 
-fn decode_body(state: &ThermiteState, headers: &HeaderMap, body: &Bytes) -> AppResult<Vec<u8>> {
-    compression::decode(
-        body,
-        content_encoding(headers),
-        state.config.max_envelope_bytes,
-    )
-    .map_err(|e| match e {
+fn decode_body(max_bytes: usize, headers: &HeaderMap, body: &Bytes) -> AppResult<Vec<u8>> {
+    compression::decode(body, content_encoding(headers), max_bytes).map_err(|e| match e {
         compression::DecodeError::TooLarge { .. } => AppError::PayloadTooLarge,
         other => AppError::BadRequest(other.to_string()),
     })

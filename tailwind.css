@@ -3,112 +3,113 @@
 
 @plugin "daisyui";
 
-/* ── Molten palette ──
-   Orange primary and gold secondary over a warm charcoal base — the material
-   the product is named after. Depth shadows are disabled (--depth: 0) so all
-   elevation is handled by the custom box-shadows in assets/main.css.
+/* ── Palette ──
+   Monochrome, with one accent: molten orange, after the material the product
+   is named for. Near-black ink on white, the app chrome (sidebar, top bar;
+   `--chrome` in assets/main.css) set off from the content surface. `primary`
+   is the accent (links, selection, focus, highlights); primary *buttons* stay
+   ink, see `.btn-primary` in assets/main.css. Depth shadows are disabled
+   (--depth: 0); elevation lives in assets/main.css.
 
-   Hue assignment is load-bearing, not decorative. This is an error tracker:
-   red means error and gold means warning on every screen, and primary buttons
-   sit right next to both. So the warm hues are spaced deliberately —
-   error ~18° (rose-red) → primary ~47° (orange) → warning ~78° (gold) — and
-   `error` was moved off the old washed brick red specifically so it reads as
-   its own signal beside an orange button rather than a dimmer version of it.
-   Do not close those gaps.
-
-   `accent` stays cyan on purpose. It is the only cool hue left, and without a
-   counterpoint the whole UI collapses into one orange wash. */
+   Status hues are load-bearing, not decorative. This is an error tracker: red
+   means error and gold means warning on every screen, and the orange accent
+   sits right next to both. So the warm hues are spaced deliberately —
+   error ~18° (rose-red) → primary ~47° (orange) → warning ~78° (gold). Do not
+   close those gaps. */
 
 @plugin "daisyui/theme" {
     name: "dark";
     default: true;
     prefersdark: true;
     color-scheme: dark;
-    --color-base-100: #0c0b0a;
-    --color-base-200: #15130f;
-    --color-base-300: #241f19;
-    --color-base-content: #f0ece7;
+    --color-base-100: #0a0a0a;
+    --color-base-200: #141414;
+    --color-base-300: #262626;
+    --color-base-content: #fafafa;
     --color-primary: #ff7a2b;
     --color-primary-content: #240d00;
-    --color-secondary: #ffb020;
-    --color-secondary-content: #2a1c00;
-    --color-accent: #22d3ee;
-    --color-accent-content: #04212a;
-    --color-neutral: #2a241e;
-    --color-neutral-content: #f0ece7;
-    --color-info: #38bdf8;
-    --color-info-content: #04212a;
+    --color-secondary: #a3a3a3;
+    --color-secondary-content: #0a0a0a;
+    --color-accent: #ff7a2b;
+    --color-accent-content: #240d00;
+    --color-neutral: #262626;
+    --color-neutral-content: #fafafa;
+    --color-info: #60a5fa;
+    --color-info-content: #04121f;
     --color-success: #4ade80;
     --color-success-content: #052b16;
     --color-warning: #e8b04a;
     --color-warning-content: #2a1d05;
     --color-error: #f2555f;
     --color-error-content: #2a0509;
-    --radius-box: 0.75rem;
-    --radius-field: 0.5rem;
+    --radius-selector: 0.5rem;
+    --radius-box: 1rem;
+    --radius-field: 0.625rem;
     --depth: 0;
 }
 
 @plugin "daisyui/theme" {
     name: "light";
     color-scheme: light;
-    --color-base-100: #faf8f6;
-    --color-base-200: #f3efea;
-    --color-base-300: #e3dad2;
-    --color-base-content: #1a1512;
-    /* Light-mode primary cannot be the vivid orange the dark theme uses: DaisyUI
-       spends one token on both button fills and `text-primary` link ink, and a
-       bright orange link on a near-white page lands around 2.9:1. This is the
-       most chromatic orange that still clears 4.5:1 as ink *and* behind white
-       button text. */
+    --color-base-100: #ffffff;
+    --color-base-200: #f5f5f5;
+    --color-base-300: #dedede;
+    --color-base-content: #0a0a0a;
+    /* Light-mode primary cannot be the vivid orange the dark theme uses: one
+       token is both the accent fill and `text-primary` link ink, and a bright
+       orange link on a white page lands around 2.9:1. This is the most
+       chromatic orange that still clears 4.5:1 as ink. */
     --color-primary: #c2410c;
     --color-primary-content: #ffffff;
-    --color-secondary: #b45309;
+    --color-secondary: #525252;
     --color-secondary-content: #ffffff;
-    --color-accent: #0891b2;
+    --color-accent: #c2410c;
     --color-accent-content: #ffffff;
-    --color-neutral: #cbc2ba;
-    --color-neutral-content: #1a1512;
-    --color-info: #0284c7;
+    --color-neutral: #171717;
+    --color-neutral-content: #fafafa;
+    --color-info: #2563eb;
     --color-info-content: #ffffff;
     --color-success: #16a34a;
     --color-success-content: #ffffff;
     /* Light-mode error and warning are both darker than their dark-mode twins, and
        that is about lightness rather than hue. Hue spacing is what a *sighted* reader
-       uses to tell an orange Save from a red Delete; a deuteranopic reader has only
-       lightness, and at the first attempt light primary and error landed 1.03:1 apart
-       — the two buttons in the danger zone simulated to the same olive swatch. These
-       values put ~1.5:1 between primary and error, and they also drag `text-error`
-       and the warning badge back over AA, which they had been failing. */
+       uses to tell orange from red; a deuteranopic reader has only lightness, and at
+       the first attempt light primary and error landed 1.03:1 apart — they simulated
+       to the same olive swatch. These values keep ~1.5:1 between primary and error,
+       and drag `text-error` and the warning badge over AA. Check luminance, not just
+       hue, before touching either. */
     --color-warning: #a86814;
     --color-warning-content: #ffffff;
     --color-error: #a11226;
     --color-error-content: #ffffff;
-    --radius-box: 0.75rem;
-    --radius-field: 0.5rem;
+    --radius-selector: 0.5rem;
+    --radius-box: 1rem;
+    --radius-field: 0.625rem;
     --depth: 0;
 }
 
 @source "./src/**/*.{rs,html,css}";
 @source "./crates/**/*.{rs,html,css}";
-@source "./safelist-docs-kit.html";
-@source "./safelist-dx-auth.html";
+@source "./assets/js/**/*.js";
+@source "./safelist-oxidt-auth.html";
 
 /* ── Typography ──
-   System sans stack for body text; Space Grotesk (self-hosted variable woff2,
-   @font-face in main.rs) is the display face for headings and the wordmark.
-   Headings get tight tracking and the whole page is antialiased for a
-   crisper, more premium render. */
+   One family, Geist (bundled, `web::ui::GEIST`), plus Geist Mono for ids,
+   counts and stack frames. Two weights: 400 and 500, so `font-semibold`/`font-bold` both
+   resolve to 500 and size and colour carry hierarchy. App text is 13px
+   (`text-sm`, and the shell's base in assets/main.css); long-form `prose`
+   keeps its own size. Headings get tight tracking. */
 
 @theme {
+    --font-weight-semibold: 500;
+    --font-weight-bold: 500;
+    --text-sm: 0.8125rem;
+    --text-sm--line-height: 1.25rem;
     --font-sans:
-        ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+        "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
         "Helvetica Neue", Arial, sans-serif;
-    --font-display:
-        "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
-        Roboto, sans-serif;
     --font-mono:
-        ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+        "Geist Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
 html {
@@ -125,15 +126,9 @@ h6 {
     letter-spacing: -0.025em;
 }
 
-h1,
-h2,
-h3 {
-    font-family: var(--font-display);
+h1 {
+    letter-spacing: -0.035em;
 }
-
-/* ── Card hover lift ──
-   Static div cards opt in with `.card-hover`; anchor/button cards lift by
-   default. Resting border + shadow live in assets/main.css (.card-elevated). */
 
 /* Two muted text tiers, resolved per theme.
  *
@@ -162,6 +157,10 @@ h3 {
     color: color-mix(in oklab, var(--color-base-content) 60%, transparent);
 }
 
+/* ── Card hover lift ──
+   Static div cards opt in with `.card-hover`; anchor/button cards lift by
+   default. Resting border + shadow live in assets/main.css (.card-elevated). */
+
 .card {
     transition:
         transform 0.2s ease,
@@ -178,9 +177,9 @@ h3 {
 [data-theme="dark"] .card-hover:hover {
     transform: translateY(-3px);
     box-shadow:
-        0 8px 24px rgba(0, 0, 0, 0.34),
-        0 0 0 1px oklch(0.75 0.17 47 / 0.22);
-    border-color: oklch(0.75 0.17 47 / 0.38);
+        0 8px 24px rgba(0, 0, 0, 0.4),
+        0 0 0 1px rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.14);
 }
 
 [data-theme="light"] a.card:hover,
@@ -188,10 +187,9 @@ h3 {
 [data-theme="light"] .card-hover:hover {
     transform: translateY(-3px);
     box-shadow:
-        0 1px 2px rgba(26, 21, 18, 0.05),
-        0 6px 16px rgba(189, 67, 9, 0.12),
-        0 0 0 1px oklch(0.58 0.16 47 / 0.18);
-    border-color: oklch(0.58 0.16 47 / 0.3);
+        0 1px 2px rgba(0, 0, 0, 0.04),
+        0 8px 30px rgba(0, 0, 0, 0.06);
+    border-color: rgba(0, 0, 0, 0.14);
 }
 
 a.card:active,
@@ -218,80 +216,6 @@ button.card:active,
     animation: fade-up 0.4s ease-out both;
 }
 
-/* ── Toast enter / exit ── */
-
-@keyframes toast-in {
-    from {
-        transform: translateX(calc(100% + 1rem)) scale(0.97);
-        opacity: 0;
-    }
-    to {
-        transform: translateX(0) scale(1);
-        opacity: 1;
-    }
-}
-
-@keyframes toast-out {
-    from {
-        transform: translateX(0) scale(1);
-        opacity: 1;
-    }
-    to {
-        transform: translateX(calc(100% + 1rem)) scale(0.95);
-        opacity: 0;
-    }
-}
-
-.animate-toast-in {
-    animation: toast-in 0.4s cubic-bezier(0.21, 1.02, 0.73, 1);
-}
-
-.animate-toast-out {
-    animation: toast-out 0.25s ease-in forwards;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    @keyframes toast-in {
-        from {
-            opacity: 0;
-        }
-        to {
-            opacity: 1;
-        }
-    }
-    @keyframes toast-out {
-        from {
-            opacity: 1;
-        }
-        to {
-            opacity: 0;
-        }
-    }
-}
-
-/* ── Skeleton shimmer ── */
-
-@keyframes skeleton-shimmer {
-    0% {
-        background-position: -200% 0;
-    }
-    100% {
-        background-position: 200% 0;
-    }
-}
-
-.skeleton-shimmer {
-    background: linear-gradient(
-        90deg,
-        oklch(0.24 0.012 60 / 0.4) 25%,
-        oklch(0.34 0.02 60 / 0.5) 50%,
-        oklch(0.24 0.012 60 / 0.4) 75%
-    );
-    background-size: 200% 100%;
-    animation: skeleton-shimmer 1.5s ease-in-out infinite;
-    border-radius: 0.25rem;
-}
-
 /* ── Card child micro-interactions ── */
 
 .card:hover .badge {
@@ -306,46 +230,15 @@ button.card:active,
 
 /* ── Landing hero ── */
 
-/* Gold → orange → ember, the temperature gradient of the burn itself. */
 .landing-gradient-text {
     background: linear-gradient(
-        135deg,
-        oklch(0.86 0.15 85) 0%,
-        oklch(0.72 0.19 47) 50%,
-        oklch(0.66 0.2 30) 100%
+        180deg,
+        var(--color-base-content) 0%,
+        color-mix(in srgb, var(--color-base-content) 70%, transparent) 100%
     );
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
-}
-
-.landing-hero-glow {
-    position: absolute;
-    top: -10rem;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 40rem;
-    height: 40rem;
-    background: radial-gradient(
-        circle,
-        oklch(0.68 0.19 45 / 0.18) 0%,
-        oklch(0.62 0.17 30 / 0.09) 40%,
-        transparent 70%
-    );
-    pointer-events: none;
-    z-index: 0;
-}
-
-/* Ember canvas: only the hero's height, not the whole section — the backing store is
-   width × height × dpr², and the sparks never leave the top of the page. */
-.landing-hero-embers {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 36rem;
-    z-index: 0;
-    pointer-events: none;
 }
 
 /* Masked grid backdrop — faint guideline texture that fades toward the edges */
@@ -375,8 +268,8 @@ button.card:active,
 
 [data-theme="light"] .landing-hero-grid {
     background-image:
-        linear-gradient(to right, rgba(26, 21, 18, 0.05) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(26, 21, 18, 0.05) 1px, transparent 1px);
+        linear-gradient(to right, rgba(16, 23, 32, 0.05) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(16, 23, 32, 0.05) 1px, transparent 1px);
 }
 
 /* Staggered entrance for hero elements */
@@ -406,6 +299,26 @@ button.card:active,
 }
 .hero-delay-4 {
     animation-delay: 0.3s;
+}
+
+/* ── Toasts ── */
+
+@keyframes toast-in {
+    from { transform: translateX(calc(100% + 1rem)) scale(0.97); opacity: 0; }
+    to { transform: translateX(0) scale(1); opacity: 1; }
+}
+
+@keyframes toast-out {
+    from { transform: translateX(0) scale(1); opacity: 1; }
+    to { transform: translateX(calc(100% + 1rem)) scale(0.95); opacity: 0; }
+}
+
+@utility animate-toast-in {
+    animation: toast-in 0.4s cubic-bezier(0.21, 1.02, 0.73, 1);
+}
+
+@utility animate-toast-out {
+    animation: toast-out 0.25s ease-in forwards;
 }
 
 /* ── Touch-friendly overrides ── */
@@ -439,30 +352,32 @@ button.card:active,
     }
 }
 
-/* ── Safe area for notched devices ── */
-
-.safe-area-bottom {
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-
 @media (prefers-reduced-motion: reduce) {
     .landing-hero-rise,
     .animate-fade-up {
         animation: none;
     }
+
+    @keyframes toast-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+    }
+    @keyframes toast-out {
+        from { opacity: 1; }
+        to { opacity: 0; }
+    }
 }
 
 /* ── Docs code blocks ──
-   dioxus-docs-kit 0.9 lexes fences itself and emits `<pre class="dk-code">`
+   The docs kit lexes fences itself and emits `<pre class="dk-code">`
    with one `<span class="hl-*">` per token; the colors are CSS, not a Rust
    theme. The kit ships these rules in its own `theme.css`, which thermite does
    not import — everything else it contains is an additive hook over DaisyUI
    that this palette already answers — so the load-bearing part lives here.
 
    The values are Melange (savq/melange-nvim), the one warm pair among the
-   editor themes: charcoal-brown ground, cream ink, amber and gold. The usual
-   default (GitHub Light / Tokyo Night) would drop a blue-violet block into a
-   page whose only cool hue is `accent`. `light-dark()` resolves against the
+   editor themes: amber and gold, which sit with the orange accent where the
+   usual GitHub Light / Tokyo Night would drop a blue-violet block in. `light-dark()` resolves against the
    DaisyUI theme's own `color-scheme`, so a block flips with the page and no
    Rust is involved. */
 
@@ -530,4 +445,13 @@ button.card:active,
     display: block;
     max-width: 100%;
     overflow-x: auto;
+}
+
+/* Focused fields: DaisyUI's focus colour on the field's own border, without
+   the second ring it draws as an offset outline. Forced-colors mode keeps the
+   outline, since there a border colour change is not a reliable indicator. */
+@media not (forced-colors: active) {
+    :is(.input, .select, .textarea, .file-input):is(:focus, :focus-within) {
+        outline: none;
+    }
 }

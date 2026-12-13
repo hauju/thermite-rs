@@ -1,4 +1,4 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -13,11 +13,6 @@ pub struct AppState {
     pub db: Database,
     pub config: Config,
     pub secrets: Secrets,
-    /// Shared JWKS cache for validating FerrisKey-issued bearer tokens. Held here
-    /// so it's reused by both the auth router and the API dual-auth extractor.
-    /// `None` in local mode: there is no issuer, so a bearer JWT fails closed
-    /// rather than being validated against an inert cache.
-    pub jwks: Option<Arc<auth::JwksCache>>,
     /// Query state for `thermite-core`, on the interactive pool: the dashboard, the REST API
     /// and the MCP tools all read one place.
     pub thermite: thermite_core::ThermiteState,
@@ -40,15 +35,6 @@ impl AppState {
         )
         .await?;
 
-        let jwks = config.ferriskey.as_ref().map(|fk| {
-            Arc::new(auth::JwksCache::new(
-                &fk.url,
-                fk.issuer_url.as_deref().unwrap_or(&fk.url),
-                &fk.realm,
-                &fk.client_id,
-            ))
-        });
-
         let thermite_config = thermite_core::Config::from_env(&config.base_url);
         let thermite = thermite_core::ThermiteState::new(db.pool.clone(), thermite_config.clone());
         let thermite_ingest =
@@ -58,7 +44,6 @@ impl AppState {
             db,
             config,
             secrets,
-            jwks,
             thermite,
             thermite_ingest,
         };

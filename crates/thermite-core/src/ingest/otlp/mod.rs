@@ -23,6 +23,7 @@
 mod convert;
 mod json;
 mod proto;
+pub(super) mod traces;
 
 use std::collections::BTreeMap;
 
@@ -81,7 +82,7 @@ pub async fn logs_endpoint(
     // Decoded before the encoding is sniffed. An OTel exporter compresses by default, and a
     // gzip body starts with 0x1f — so sniffing the bytes as they arrived makes the fallback below
     // useless for precisely the requests it exists to catch.
-    let body = super::decode_body(&state, &headers, &body)?;
+    let body = super::decode_body(state.config.max_envelope_bytes, &headers, &body)?;
     let json = is_json(&headers, &body);
 
     let groups = if json {

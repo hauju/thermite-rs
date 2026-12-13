@@ -12,6 +12,8 @@ pub struct Inner {
     pub db: PgPool,
     pub config: Config,
     pub rate_limiter: RateLimiter,
+    // Trace traffic must never consume the error budget.
+    pub(crate) trace_limiter: RateLimiter,
 }
 
 impl ThermiteState {
@@ -19,6 +21,7 @@ impl ThermiteState {
         let rate_limiter = RateLimiter::new(config.rate_limit_per_minute);
         Self(Arc::new(Inner {
             db,
+            trace_limiter: RateLimiter::new(config.rate_limit_per_minute),
             config,
             rate_limiter,
         }))

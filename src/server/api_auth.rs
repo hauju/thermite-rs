@@ -1,9 +1,9 @@
 //! Dual-auth extractor for machine-to-machine API requests.
 //!
-//! Authenticates a request via **either** an `oat_` API key (sent as `X-API-Key`
-//! or `Authorization: Bearer oat_…`) **or** a FerrisKey-issued JWT
-//! (`Authorization: Bearer <jwt>`). Browser/session auth is handled separately by
-//! [`auth::UserSession`]; this path is for API clients and the MCP connector.
+//! Authenticates a request via an `oat_` API key, sent as `X-API-Key` or
+//! `Authorization: Bearer oat_…` — both the keys a user mints and the access tokens the OAuth
+//! flow issues. Browser/session auth is handled separately by [`auth::UserSession`]; this path
+//! is for API clients and the MCP connector.
 
 use axum::extract::FromRequestParts;
 use axum::http::HeaderMap;
@@ -16,28 +16,14 @@ use crate::server::api_key;
 use crate::server::state::AppState;
 use crate::server::user;
 
-/// How a request authenticated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthVia {
-    ApiKey,
-    Jwt,
-}
-
 /// An authenticated API caller, resolved to the owning user.
 ///
-/// Both fields are deliberately unread today: Thermite is single-tenant, so authentication is a
-/// binary gate and every authenticated principal is an operator over every project. `require_api_auth`
-/// resolves this value and drops it. That is a decision, not an oversight — but it is also the only
-/// place a caller's identity exists, so this struct is the seam any future per-project authorization
-/// would be threaded through. The `expect` below fails once something reads a field, which is the
-/// signal that the scoping work has begun and this note needs revisiting.
-#[expect(
-    dead_code,
-    reason = "single-tenant trust model: the resolved identity is intentionally not consulted"
-)]
+/// The user is read to *attribute* what the caller does (the MCP tools sign issue activity with
+/// it), never to authorize it: Thermite is single-tenant, so authentication is a binary gate and
+/// every authenticated principal is an operator over every project. This struct is the seam any
+/// future per-project authorization would be threaded through.
 pub struct ApiAuth {
     pub user: UserEntity,
-    pub via: AuthVia,
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for ApiAuth {
@@ -53,8 +39,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ApiAuth {
     }
 }
 
-/// Authenticate from request headers: `X-API-Key`, `Authorization: Bearer oat_…`,
-/// or `Authorization: Bearer <jwt>`. Shared by the [`ApiAuth`] extractor and the
+/// Authenticate from request headers: `X-API-Key` or `Authorization: Bearer oat_…`. Shared by the [`ApiAuth`] extractor and the
 /// MCP tools (which only have the request `Parts`, not an extractor context).
 pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<ApiAuth, AppError> {
     // 1. Explicit API-key header.
@@ -62,12 +47,9 @@ pub async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<ApiAu
         return resolve_api_key(state, key.trim()).await;
     }
 
-    // 2. Authorization: Bearer <token> — oat_ keys and JWTs share this header.
-    if let Some(token) = bearer_token(headers) {
-        if token.starts_with("oat_") {
-            return resolve_api_key(state, token).await;
-        }
-        return resolve_jwt(state, token).await;
+    // 2. Authorization: Bearer oat_…. Anything else in that header is not a credential here.
+    if let Some(token) = bearer_token(headers).filter(|t| t.starts_with("oat_")) {
+        return resolve_api_key(state, token).await;
     }
 
     Err(AppError::Unauthorized)
@@ -89,28 +71,5 @@ async fn resolve_api_key(state: &AppState, token: &str) -> Result<ApiAuth, AppEr
         .await?
         .ok_or(AppError::Unauthorized)?;
 
-    Ok(ApiAuth {
-        user,
-        via: AuthVia::ApiKey,
-    })
-}
-
-async fn resolve_jwt(state: &AppState, token: &str) -> Result<ApiAuth, AppError> {
-    // No identity provider, no issuer to trust: in local mode a bearer JWT is rejected rather
-    // than validated against a cache that can never hold a key. `oat_` keys are unaffected.
-    let jwks = state.jwks.as_ref().ok_or(AppError::Unauthorized)?;
-
-    let claims = jwks
-        .validate_token(token)
-        .await
-        .map_err(|_| AppError::Unauthorized)?;
-
-    let user = user::find_by_sub(&state.db, &claims.sub)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-
-    Ok(ApiAuth {
-        user,
-        via: AuthVia::Jwt,
-    })
+    Ok(ApiAuth { user })
 }

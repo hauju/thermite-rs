@@ -9,7 +9,7 @@ use uuid::Uuid;
 pub struct UserEntity {
     pub id: Uuid,
 
-    /// OIDC subject identifier (from FerrisKey)
+    /// Stable subject identifier
     pub sub: String,
 
     /// User email address
@@ -27,7 +27,7 @@ pub struct UserEntity {
     pub subscription: Option<crate::models::subscription::SubscriptionInfo>,
 
     /// The terms version the user accepted, and when. None until they do; an older version
-    /// than dx-auth's current one makes it ask again.
+    /// than oxidt-auth's current one makes it ask again.
     #[serde(default)]
     pub tos_version: Option<String>,
     #[serde(default)]
@@ -40,8 +40,7 @@ pub struct UserEntity {
     pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Logged-in user data available on both client and server.
-/// Mirrors `auth::LoggedInData` but is available on both compilation targets.
+/// The signed-in user, as the pages see it. Mirrors `auth::LoggedInData` without the id token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoggedInData {
     pub id: String,
