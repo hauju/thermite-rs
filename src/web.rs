@@ -16,7 +16,6 @@ mod legal;
 pub(crate) mod login;
 pub(crate) mod meta;
 mod playground;
-mod pricing;
 pub(crate) mod projects;
 mod settings;
 mod site;

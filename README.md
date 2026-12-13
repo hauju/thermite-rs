@@ -68,7 +68,6 @@ open http://localhost:8080/projects/playground
 
 The read-only public project needs no account. Allow about two minutes for the first
 events to appear. The stack uses loopback ports and fixed secrets for local testing.
-For the hosted demo, choose **See the live demo** on [thermite.rs](https://thermite.rs).
 
 ## Quickstart
 

@@ -158,7 +158,7 @@ mod tests {
             "/",
             "/docs/getting-started/introduction",
             "/llms.txt",
-            "/pricing",
+            "/about",
         ] {
             assert!(is_reported_path(path), "{path}");
         }

@@ -80,8 +80,8 @@ async fn about(cx: &Cx) -> Result<impl View> {
                                 icon(data: lucide::BOOK_OPEN)
                                 "Read the docs"
                             </a>
-                            <a href="/pricing" class="btn btn-outline rounded-xl">
-                                "Pricing"
+                            <a href="/#waitlist" class="btn btn-outline rounded-xl">
+                                "Join the waitlist"
                             </a>
                         </div>
                     </div>

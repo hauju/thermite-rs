@@ -81,22 +81,7 @@ pub fn readable_by(reader: Reader, slug: &str) -> bool {
     allow_read(reader, slug).is_ok()
 }
 
-/// Where "See the live demo" goes: a separate demo instance when one is configured, else this
-/// instance's public project, else nowhere.
-pub fn demo_link() -> Option<String> {
-    let config = &AppState::global().config;
-    config.demo_url.clone().or_else(|| {
-        config
-            .demo_project
-            .as_ref()
-            .map(|slug| format!("/projects/{slug}"))
-    })
-}
-
-/// Whether this instance serves the marketing site, so the pages that would link to the
-/// landing page, pricing or the legal pages only do so where those exist. The router already
-/// answers those paths itself (`server::router::site_route`); this is the same fact, for the
-/// links that point at them.
+/// Show links to the landing page and legal pages only where the router serves them.
 pub fn site_enabled() -> bool {
     AppState::global().config.site
 }

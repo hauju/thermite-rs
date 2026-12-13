@@ -283,8 +283,7 @@ struct SiteMode {
 enum Blocked {
     /// `/`: the application's front door, since that is all this instance is.
     Redirect,
-    /// About, pricing and the legal pages — Hauke's, not a self-hoster's, and nothing here links to
-    /// them once the site is off.
+    /// About and the legal pages belong to the marketing site.
     NotFound,
 }
 
@@ -293,7 +292,7 @@ enum Blocked {
 fn site_route(path: &str) -> Option<Blocked> {
     match path {
         "/" => Some(Blocked::Redirect),
-        "/about" | "/pricing" => Some(Blocked::NotFound),
+        "/about" => Some(Blocked::NotFound),
         _ if path.starts_with("/legal/") => Some(Blocked::NotFound),
         _ => None,
     }
@@ -316,10 +315,7 @@ async fn marketing_site(
         Some(Blocked::Redirect) => {
             (StatusCode::FOUND, [(header::LOCATION, "/dashboard")]).into_response()
         }
-        // The demo instance is not the marketing site but knows the one that is, so a visitor
-        // who reached /pricing gets the page rather than a dead end. The host is fixed by
-        // configuration and only the paths `site_route` already matched are appended, so this
-        // can never redirect anywhere the operator did not name.
+        // Only append paths matched by site_route to the configured marketing origin.
         Some(Blocked::NotFound) => match &site.upstream {
             Some(base) => {
                 let target = format!("{base}{}", request.uri().path());

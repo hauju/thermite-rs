@@ -211,7 +211,6 @@ fn shell_routes() -> Router {
     Router::new()
         .route("/", axum::routing::get(page))
         .route("/about", axum::routing::get(page))
-        .route("/pricing", axum::routing::get(page))
         .route("/legal/privacy", axum::routing::get(page))
         .route(
             "/docs/getting-started/introduction",
@@ -220,20 +219,18 @@ fn shell_routes() -> Router {
         .route("/dashboard", axum::routing::get(page))
 }
 
-/// The marketing site is four paths and nothing else: the docs, the application pages and the
-/// machine endpoints are the product, and a self-hoster keeps all of them.
+/// Docs, application pages and machine endpoints stay available on every instance.
 #[test]
 fn only_the_marketing_paths_belong_to_the_site() {
     assert_eq!(site_route("/"), Some(Blocked::Redirect));
     assert_eq!(site_route("/about"), Some(Blocked::NotFound));
-    assert_eq!(site_route("/pricing"), Some(Blocked::NotFound));
     assert_eq!(site_route("/legal/privacy"), Some(Blocked::NotFound));
     for path in [
         "/dashboard",
         "/docs/getting-started/introduction",
         "/llms.txt",
         "/api/1/envelope/",
-        "/pricing/enterprise",
+        "/about/team",
         "/aboutus",
         "/legalese",
     ] {
@@ -252,7 +249,7 @@ async fn without_the_site_flag_the_instance_is_only_the_application(pool: PgPool
     assert_eq!(root.status(), 302);
     assert_eq!(root.headers()["location"], "/dashboard");
 
-    for path in ["/about", "/pricing", "/legal/privacy"] {
+    for path in ["/about", "/legal/privacy"] {
         let res = client().get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(res.status(), 404, "{path}");
     }
@@ -273,7 +270,6 @@ async fn without_the_site_flag_the_instance_is_only_the_application(pool: PgPool
         .await
         .unwrap();
     assert!(!sitemap.contains("/about"), "{sitemap}");
-    assert!(!sitemap.contains("/pricing"), "{sitemap}");
     assert!(!sitemap.contains("/legal/"), "{sitemap}");
     assert!(
         sitemap.contains("<loc>http://localhost:8099/docs/getting-started/introduction</loc>"),
@@ -283,7 +279,7 @@ async fn without_the_site_flag_the_instance_is_only_the_application(pool: PgPool
 
 /// The demo instance is the application with a marketing site elsewhere: `/` is the dashboard's
 /// front door as on any self-hosted instance, but the pages this one does not serve point at the
-/// instance that does, rather than dead-ending a visitor who typed /pricing.
+/// instance that does.
 #[sqlx::test]
 async fn the_site_url_sends_the_marketing_paths_to_the_instance_that_serves_them(pool: PgPool) {
     let base = serve_with_state(pool, shell_routes(), |state| {
@@ -299,7 +295,7 @@ async fn the_site_url_sends_the_marketing_paths_to_the_instance_that_serves_them
         "the front door stays this instance's own"
     );
 
-    for path in ["/about", "/pricing", "/legal/privacy"] {
+    for path in ["/about", "/legal/privacy"] {
         let res = client().get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(res.status(), 302, "{path}");
         assert_eq!(
@@ -316,11 +312,11 @@ async fn the_site_url_sends_the_marketing_paths_to_the_instance_that_serves_them
     assert_eq!(docs.status(), 200, "the docs stay on every instance");
 }
 
-/// With the flag set — thermite.rs and demo.thermite.rs — the whole site is there.
+/// With the flag set the whole site is there.
 #[sqlx::test]
 async fn the_site_flag_serves_the_marketing_pages(pool: PgPool) {
     let base = serve_with_state(pool, shell_routes(), |state| state.config.site = true).await;
-    for path in ["/", "/about", "/pricing", "/legal/privacy"] {
+    for path in ["/", "/about", "/legal/privacy"] {
         let res = client().get(format!("{base}{path}")).send().await.unwrap();
         assert_eq!(res.status(), 200, "{path}");
     }
@@ -336,7 +332,7 @@ async fn the_site_flag_serves_the_marketing_pages(pool: PgPool) {
     for loc in [
         "http://localhost:8099/",
         "http://localhost:8099/about",
-        "http://localhost:8099/pricing",
+        "http://localhost:8099/legal/privacy",
     ] {
         assert!(sitemap.contains(&format!("<loc>{loc}</loc>")), "{loc}");
     }
@@ -377,7 +373,7 @@ async fn robots_and_sitemap_cover_the_public_pages_only(pool: PgPool) {
     let sitemap = sitemap.text().await.unwrap();
     for loc in [
         "http://localhost:8099/",
-        "http://localhost:8099/pricing",
+        "http://localhost:8099/about",
         "http://localhost:8099/docs/getting-started/introduction",
     ] {
         assert!(
@@ -398,12 +394,8 @@ async fn application_pages_are_noindex_and_marketing_pages_are_not(pool: PgPool)
         .await
         .unwrap();
     assert_eq!(dashboard.headers()["x-robots-tag"], "noindex");
-    let pricing = client()
-        .get(format!("{base}/pricing"))
-        .send()
-        .await
-        .unwrap();
-    assert!(pricing.headers().get("x-robots-tag").is_none());
+    let about = client().get(format!("{base}/about")).send().await.unwrap();
+    assert!(about.headers().get("x-robots-tag").is_none());
 }
 
 /// The demo instance duplicates the docs, so all of it is `noindex` and it
@@ -1139,12 +1131,24 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
         with_admin_credential(state, "alice@example.test", "hunter2");
         state.config.demo_project = Some("public".into());
         state.config.site = true;
-        state.config.waitlist = true;
         state.set_global().unwrap();
     })
     .await;
     org_tests::upgrade_retires_demo_access(&pool, &base).await;
     let http = client();
+    let home = http
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(home.contains(r#"id="waitlist""#));
+    assert!(home.contains(r#"action="/waitlist""#));
+    assert!(home.contains(r#""@type":"SoftwareApplication""#));
+    assert!(!home.contains(r#""offers":"#));
+
     for path in [
         "/dashboard",
         "/settings",
@@ -1176,6 +1180,7 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
     assert!(html.contains(r#"autocomplete="one-time-code""#));
     assert!(html.contains("/auth/session/otp/verify"));
     assert!(html.contains("Warteliste"));
+    assert!(html.contains(r#"href="/#waitlist""#));
     assert!(html.contains(r#"href="/legal/imprint""#));
 
     let callback = "http://localhost:9999/callback";

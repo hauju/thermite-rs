@@ -548,36 +548,24 @@ release it last saw, so the demo never goes flat and never reads as a new deploy
 recreates the project if it is missing and seeds it if it has no issues: the project is declared
 by configuration, so deleting it is a reset, not an outage.
 
-**The live demo is the read-only project.** Point the landing page button at its board with
-`THERMITE_DEMO_URL=https://thermite.rs/projects/<slug>`. Without that override it links to
-the local public board if configured. Visitors need no account. Private pages still require
-normal sign-in. The local Compose demo uses `/projects/playground`.
+**The marketing site is off by default.** With `THERMITE_SITE` unset, `router::build`
+(`site_route`/`marketing_site`) redirects `/` to `/dashboard` and returns `404` for `/about`
+and `/legal/*` before rendering. With `THERMITE_SITE=true`, thermite.rs serves the homepage,
+About and legal pages. The docs header shows "Home" only in this mode
+(`errors_data::site_enabled`). The dashboard mark always points to `/dashboard`.
+Docs, their Markdown twins, `/llms.txt` and `/llms-full.txt` remain available everywhere.
 
-**Hosted signup can sit behind a waitlist.** `THERMITE_WAITLIST` (`src/waitlist.rs`) turns the
-landing and pricing pages' signup buttons into a form that writes to the `waitlist` table, one
-row per normalised address, five submissions a minute per IP. Set it while registration is
-closed — the default once the first account exists — because a "Get Started" that ends at a
-refused login is worse than none. Docs, self-hosting and the demo are untouched: it gates the
-hosted signup, not the product.
-
-**The marketing site is a flag, and it is off.** `THERMITE_SITE` decides whether this instance
-is thermite.rs or just the application. Unset — what the published image ships — `/` is a `302`
-to `/dashboard`, and `/about`, `/pricing` and `/legal/*` are a plain `404`: the legal pages are Hauke's,
-not a self-hoster's, and nobody links the other three on an instance that is not selling anything.
-The docs stay on every instance, `.md` twins, `/llms.txt` and `/llms-full.txt` included — a
-self-hoster needs the SDK, MCP and cron pages — and `sitemap.xml` then lists only those, since
-the marketing entries would point at the 404s. It is enforced in `router::build`
-(`site_route`/`marketing_site`) *before* any page renders, so the landing page is never rendered on
-an instance that is only the application. The links that led to those pages go with them: the
-docs header's "Home" renders only while the flag is on (`errors_data::site_enabled`), and the
-dashboard shell's mark points at `/dashboard` in both modes. The waitlist form and `THERMITE_DEMO_URL` live on the
-landing page, so they need no gate of their own. thermite.rs sets it; nothing else should.
+**The homepage always offers the hosted signup waitlist.** The site header, About and login
+link to `/#waitlist`. Both homepage forms post to `/waitlist` and return to that anchor.
+`src/waitlist.rs` accepts submissions only with `THERMITE_SITE` on, limits each IP to five
+per minute and stores one row per normalised email in `waitlist`. Joining grants no access
+and leaves registration rules unchanged.
 
 **A separate demo host** uses `THERMITE_DEMO_PROJECT` and `THERMITE_SITE_URL` with
 `THERMITE_SITE` off. This combination selects the demo share card and site-wide noindex.
 A public board on the marketing site leaves its sitemap and share card intact.
-`THERMITE_SITE_URL` redirects missing marketing pages to that origin. Only the paths
-matched by `site_route` are appended. `/` still redirects to `/dashboard`.
+With the site off, `THERMITE_SITE_URL` redirects only `/about` and `/legal/*` to that
+origin. `/` still redirects to `/dashboard`.
 
 The issue page links releases and in-app frames into the project's `repo_url`
 (`src/models/repo_links.rs`: commit, compare and blob URLs per forge), and only when the release
@@ -605,12 +593,12 @@ the PNGs.
 
 **Only the public pages are indexable.** `server::seo` serves `robots.txt` (crawlers off `/api/`,
 `/mcp`, `/oauth/`, `/health`, `/ready` — never a `Disallow` on anything a person shares, because
-link-preview crawlers honour it and the link would lose its card) and `sitemap.xml` (the marketing
-and legal pages plus every docs page, read from the docs registry; absent on the demo instance).
-The pages behind the login, and every page of the demo instance, carry `X-Robots-Tag: noindex`
-instead, set in the same layer as the hardening headers. `/` and `/pricing` add
-`SoftwareApplication` JSON-LD sharing one `@id`, with monthly `Offer`s; the pricing offers repeat
-the card literals on purpose, so keep the two in step.
+link-preview crawlers honour it and the link would lose its card). `sitemap.xml` lists every docs
+page from the registry and adds `/`, `/about` and the legal pages only with `THERMITE_SITE` on.
+The separate demo host serves no sitemap. Pages behind login and every page on the demo host
+carry `X-Robots-Tag: noindex` in the same layer as the hardening headers. The homepage emits
+`SoftwareApplication` JSON-LD without offers because there are no published prices, plus
+`FAQPage` from the visible questions and answers.
 
 **Analytics is Oxidt Analytics, on thermite.rs only.** `ANALYTICS_SITE` (the site's public id)
 is read at runtime and only with `THERMITE_SITE` on (`Config::analytics_site`): the image on
@@ -755,7 +743,7 @@ for emailed codes. SMTP (`SMTP_HOST` + `SMTP_PORT` + `SMTP_FROM`, optional `SMTP
 `THERMITE_MAX_ENVELOPE_BYTES` / `THERMITE_RATE_LIMIT_PER_MINUTE`, optional `THERMITE_DSN` +
 `THERMITE_RELEASE` + `ENVIRONMENT` for self-reporting (see "Self-reporting" below), optional
 `THERMITE_SITE` / `THERMITE_SITE_URL` for marketing pages, `THERMITE_DEMO_PROJECT` for the
-read-only public project in org 1, `THERMITE_DEMO_URL` for the landing page button,
+read-only public project in org 1,
 `THERMITE_ALLOWED_EMAILS` / `THERMITE_ALLOWED_EMAIL_DOMAINS` for independent registration,
 `THERMITE_ALERT_EMAIL` / `THERMITE_ALERT_WEBHOOK` for org 1 defaults, and
 `ANALYTICS_SITE` + `ANALYTICS_KEY` for thermite.rs's own analytics (read only with the site on).
@@ -809,10 +797,8 @@ asserting the JSONB → `Json<SubscriptionInfo>` round-trip, which is easy to ge
 writes it now — wiring billing back means adding a writer, not a schema change.
 `templates/dx-saas-template` still carries the reference wiring.
 
-`/pricing` exists as a **marketing page only** — the tiers it advertises (1k / 100k / 1M events per
-month) are not enforced anywhere, and its calls to action go to signup, not a checkout. The quota
-machinery those numbers describe is real (`ingest::ratelimit`, `THERMITE_MAX_EVENTS_PER_PROJECT`),
-but nothing maps a plan onto it yet. Wiring billing back means a writer for `users.subscription`, a
-plan → quota mapping, and a checkout — in that order.
+**The pricing page is gone.** The hosted tiers were never enforced and there are no published
+prices or checkout. `/pricing` returns the usual `404` even with `THERMITE_SITE_URL` set.
+Ingest limits and retention caps remain independent of billing.
 
 ---
