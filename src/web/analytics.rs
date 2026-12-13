@@ -13,7 +13,11 @@ use crate::server::state::AppState;
 #[component]
 pub(super) async fn tracker(cx: &Cx) -> Result<impl View> {
     let state = AppState::global();
-    let site = state.config.analytics_site.as_deref();
+    let site = state.config.analytics_site.as_deref().filter(|_| {
+        // The login return URL can carry an invitation token too.
+        let path = topcoat::router::request::uri(cx).path();
+        path != "/login" && !path.starts_with("/invite/")
+    });
     // First-party when the relay is mounted, so blockers see no third party.
     let relay = state.secrets.analytics_key.is_some();
     Ok(view! {

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH org AS (INSERT INTO organizations (slug) VALUES ($1) RETURNING id)\n         INSERT INTO organization_members SELECT id, $2, 'owner' FROM org RETURNING org_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "organization_members",
+            "name": "org_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "82df9bc9d9b8f0ab61933aa6e4d2deb8553ab08e2858caa1301dc41db86994ff"
+}

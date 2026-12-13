@@ -29,9 +29,9 @@ use crate::models::errors::{
 };
 use crate::models::repo_links::{SourceLinks, commit_url, compare_url};
 use crate::web::components::level_icon;
-use crate::web::ctx::{WebResultExt, done, reader, require_user, sign_in_url};
+use crate::web::ctx::{WebResultExt, done, reader, require_org, sign_in_url};
 use crate::web::lucide;
-use crate::web::ui::app_shell;
+use crate::web::ui::{app_shell, org_field};
 
 module_param!(pub issue_id: i64 else bad_request);
 
@@ -45,16 +45,23 @@ struct EventQuery {
 #[page]
 pub async fn issue(cx: &Cx) -> Result<impl View> {
     let id = *issue_id(cx)?;
-    let reader = reader(cx).await;
-    // A visitor reads the demo project's issues; any other is a sign-in for them, and a 403 for
-    // someone already signed in.
+    let mut reader = reader(cx).await;
     let detail = match issue_detail(reader, id).await {
-        Err(AppError::Unauthorized) if reader == Reader::Anonymous => {
+        Err(AppError::NotFound) if reader.can_visit_demo() => {
+            reader = Reader::Visitor;
+            match issue_detail(reader, id).await {
+                Err(AppError::Unauthorized) => {
+                    return Err(topcoat::router::error::not_found().into());
+                }
+                other => other.web()?,
+            }
+        }
+        Err(AppError::Unauthorized | AppError::NotFound) if !reader.signed_in() => {
             return Err(redirect(sign_in_url(cx)).into());
         }
         other => other.web()?,
     };
-    let can_write = reader == Reader::User;
+    let can_write = reader.signed_in();
 
     // The other retained events, newest first. 0 is the latest, which the detail already
     // carries, so only an older pick costs a fetch.
@@ -103,7 +110,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: detail.title.clone(),
-            project: Some(&detail.project_slug),
+            project: can_write.then_some(detail.project_slug.as_str()),
             <div class="flex flex-col gap-6">
                 <div>
                     <a
@@ -156,6 +163,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                                 action=(&action)
                                 class="flex flex-wrap gap-2 shrink-0"
                             >
+                                org_field()
                                 if detail.status != "unresolved" {
                                     <button
                                         type="submit"
@@ -370,12 +378,13 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
 
 #[derive(Deserialize)]
 struct Status {
+    org: i64,
     action: String,
 }
 
 #[route(POST "./status")]
 async fn status_change(cx: &Cx, Form(form): Form<Status>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
     let id = *issue_id(cx)?;
     let back = format!("/issues/{id}");
     let (status, in_next_release) = match form.action.as_str() {
@@ -399,6 +408,7 @@ async fn status_change(cx: &Cx, Form(form): Form<Status>) -> Result<SeeOther> {
 
 #[derive(Deserialize)]
 struct Note {
+    org: i64,
     text: String,
 }
 
@@ -406,7 +416,7 @@ struct Note {
 /// up reads it too.
 #[route(POST "./note")]
 async fn note(cx: &Cx, Form(form): Form<Note>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
     let id = *issue_id(cx)?;
     let back = format!("/issues/{id}#analysis");
     let outcome = if form.text.trim().is_empty() {
@@ -651,6 +661,7 @@ async fn note_form(cx: &Cx, issue_id: i64) -> Result<impl View> {
             action=(action)
             class="card bg-base-200 border border-dashed border-base-300"
         >
+            org_field()
             <div class="card-body py-3 gap-2">
                 <textarea
                     name="text"

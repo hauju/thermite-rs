@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO instance_bootstrap (id) SELECT 1 WHERE NOT EXISTS (SELECT FROM users)\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "cddc0378bb92868b70b27bb02e18e98d5aa16f9c358b66a7665042915fb67c12"
+}

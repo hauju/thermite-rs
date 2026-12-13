@@ -16,14 +16,31 @@ use crate::server::api_key;
 use crate::server::state::AppState;
 use crate::server::user;
 
-/// An authenticated API caller, resolved to the owning user.
-///
-/// The user is read to *attribute* what the caller does (the MCP tools sign issue activity with
-/// it), never to authorize it: Thermite is single-tenant, so authentication is a binary gate and
-/// every authenticated principal is an operator over every project. This struct is the seam any
-/// future per-project authorization would be threaded through.
+/// Active grants intersected with current memberships on this request.
 pub struct ApiAuth {
     pub user: UserEntity,
+    pub orgs: Vec<super::org::Membership>,
+}
+
+impl ApiAuth {
+    pub fn act_in(&self, slug: Option<&str>) -> Result<&super::org::Membership, String> {
+        match (slug, self.orgs.as_slice()) {
+            (None, [only]) => Ok(only),
+            (Some(slug), _) => self
+                .orgs
+                .iter()
+                .find(|o| o.slug == slug)
+                .ok_or_else(|| format!("No access to organization {slug:?}.")),
+            _ => Err(format!(
+                "Specify the organization. Choose from {}.",
+                self.orgs
+                    .iter()
+                    .map(|o| o.slug.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for ApiAuth {
@@ -63,13 +80,15 @@ fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 async fn resolve_api_key(state: &AppState, token: &str) -> Result<ApiAuth, AppError> {
-    let entity = api_key::verify(&state.db, token)
+    let keys = api_key::verify(&state.db, token).await?;
+    let id = keys.first().ok_or(AppError::Unauthorized)?.user_id;
+    let user = user::find_by_id(&state.db, id)
         .await?
         .ok_or(AppError::Unauthorized)?;
-
-    let user = user::find_by_id(&state.db, entity.user_id)
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-
-    Ok(ApiAuth { user })
+    let mut orgs = super::org::memberships(&state.db, id).await?;
+    orgs.retain(|org| keys.iter().any(|k| k.user_id == id && k.org_id == org.id));
+    if orgs.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+    Ok(ApiAuth { user, orgs })
 }

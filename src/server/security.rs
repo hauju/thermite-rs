@@ -69,10 +69,16 @@ pub fn apply_security_headers(headers: &mut HeaderMap, hsts: bool) {
 /// URI would leak them into logs regardless of log level. We record `path()`,
 /// which excludes the query.
 pub fn redacted_request_span<B>(req: &axum::http::Request<B>) -> tracing::Span {
+    let path = req.uri().path();
+    let path = if path.starts_with("/invite/") {
+        "/invite/{token}"
+    } else {
+        path
+    };
     tracing::info_span!(
         "request",
         method = %req.method(),
-        path = %req.uri().path(),
+        path = %path,
     )
 }
 

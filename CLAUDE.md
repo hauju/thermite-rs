@@ -108,6 +108,66 @@ the instance to another hostname invalidates enrolled passkeys. Passkeys are enr
 `/settings` (`assets/js/passkey-enroll.js` runs the ceremony); one enrolled after the first login is
 what turns the admin password into a fallback.
 
+### Organizations
+
+Every project belongs to one organization. `0028` puts pre-upgrade projects and keys in
+`instance` (id 1). `0029` retains a single owner and makes the other operators
+admins. On a fresh database the reserved org starts empty.
+
+- **Claim an ownerless instance.** Sign in on that instance with `THERMITE_ADMIN_EMAIL`
+  and `THERMITE_ADMIN_PASSWORD`, select `instance`, then mint the org-1 key in Settings
+  for managed agents. Only a successful password sign-in claims it when configured.
+  Without an admin credential, the first account ever registered claims it during signup,
+  subject to any allowlists. Both paths lock org 1 and preserve any existing owner.
+
+- **Default to personal.** `web::ctx::user` reloads memberships on every request. An absent or
+  stale selection resolves to the account's personal org, even if a team predates it. Picking
+  the first row could send a new project's data to someone else's team. Personal slugs use the
+  email local part with numeric suffixes on collision so agents can type `org/slug`. The unique
+  owner reference and CHECK identify a personal org, never its spelling. Remove the empty
+  personal org before deleting a user in SQL, since it cannot survive without its owner.
+  `0032` retires the shared demo account and isolates any personal projects in an org with
+  no members, clears their alert destinations and removes all their DSN keys. Pages and
+  OAuth consent retry `org::personal` if setup failed. A deleted user is signed out.
+- **Joining takes consent.** Owners and admins invite by email without looking up an account.
+  Store only the hash of the random token. Show the link once and email it when SMTP is set.
+  GET on `/invite/{token}` only previews it because mail scanners follow links. The signed-in
+  recipient's POST consumes it and adds membership in one statement. Replacement, revocation
+  and seven-day expiry all invalidate the old link. Keep tokens out of logs and analytics.
+  The shared limits are 10 invites per sender across teams and 30 per team per rolling hour,
+  including replacements. `0030` binds each invitation to its latest sender. Leaving or dropping
+  below admin cancels all their links. Losing ownership also cancels admin links, including
+  on transfer. Ending membership clears that org's OAuth approvals.
+- **Invitations open registration for one generation.** Only a live link from an account that
+  registered independently can admit its address through the usual email verification flow.
+  Invite-joined accounts can still invite existing users. `0031` records `users.joined_via_invite`
+  at account creation. Prior accounts, the operator and allowlisted signups are independent.
+  `is_invited` checks eligibility without spending quota. The insert transaction locks a qualifying
+  invitation and reserves one of 30 invite-based registrations per instance per rolling hour.
+  The unique `instance_bootstrap` insert serializes first signup in the account transaction.
+  `0032` seeds it before retiring demo so deleting the last account cannot reopen signup.
+  A configured admin credential closes unrestricted first signup even on a fresh instance.
+- **A user can own three teams** in addition to their personal org. Creation and incoming
+  transfers lock the recipient's user row before counting. Creation also costs one of three
+  slots per user per rolling hour, even if the team is later deleted. `rate_limit::check_n`
+  serializes reservations by key in PostgreSQL for teams, invitations, registrations and mail.
+  Other shared routes retain fixed windows. Ingest has its own limiter.
+- **Ownership changes atomically.** Personal orgs stay solo and cannot be left or deleted.
+  Team changes lock the org and recheck the actor. An owner may propose one transfer at a time
+  in Settings and cancel it. The named member has seven days to accept or decline. Membership
+  removal cancels the proposal. Only acceptance checks the team cap and swaps roles, demoting
+  the old owner to admin first to respect the single-owner index.
+  Only the owner can change admins or delete an empty team. Keep `instance` for the feed.
+- **Scope every read and write**, including by-id lookups, project navigation and dashboard
+  trace aggregates. REST takes one `OrgId`. With multiple grants MCP requires an explicit
+  organization or `org/slug`, except for unqualified `list_projects`, `pending_triage` and
+  `fix_record`, which group results by org. Roles come from live membership. Only admins and
+  owners can configure projects or see routing, since webhook URLs may contain credentials.
+- **One secret can have several grants.** Revoking a grant leaves its siblings intact.
+  Removing a member revokes their keys in that org in the same transaction, or rejoining
+  would revive old credentials. OAuth rechecks membership at consent and exchange. First use
+  is per user, client id and org, since approval for a personal project says nothing about a team.
+
 ### Pages (Topcoat)
 
 `src/web.rs` is the Topcoat router, mounted as the axum fallback in `main.rs` and passed through
@@ -115,12 +175,13 @@ what turns the admin password into a fallback.
 module tree is the URL tree: `web/projects/project_slug.rs` serves `/projects/{slug}`
 (`module_param!`), `web/home.rs` serves `/` (`segment!(kind = Group)`).
 
-- **Who is asking** comes from `web::ctx`: `require_user` (redirects to `/login?redirect_url=…`, or
-  to `/demo?next=…` with autologin on), `user`, `reader`. The data functions in `errors_data.rs`
+- **Who is asking** comes from `web::ctx`. Anonymous requests to `require_user` redirect to
+  `/login?redirect_url=…`. The data functions in `errors_data.rs` use `user` or `reader` and
   take the proof as an argument — a `Reader` for the reads that may serve a visitor, the signed-in
   `LoggedInData` for everything else — so a page cannot call one without deciding first.
 - **Writes are form POSTs** to `#[route(POST "./…")]` handlers that redirect back with a flash
-  (`ctx::done`); `ui::flash_toast` shows it once. No page depends on JavaScript to work. The small
+  (`ctx::done`). `ui::flash_toast` shows it once. Invite creation renders the link directly so
+  the database-backed session never holds its plaintext. No page depends on JavaScript to work. The small
   scripts in `assets/js/` add conveniences: theme toggle, toasts and copy buttons (`shell.js`),
   keyboard triage and board refresh (`issues.js`), the section highlight (`issue.js`), the ⌘K
   palette (`palette.js`, which falls back to a GET form on `/jump`), passkey enrollment.
@@ -373,13 +434,28 @@ problem `issue_tags` already had to solve).
 ### Alerting
 
 `src/server/alerts.rs` is the outbox's *second* consumer: it claims rows via
-`thermite_core::alerts::claim` every minute and delivers to `THERMITE_ALERT_EMAIL` /
-`THERMITE_ALERT_WEBHOOK`, unless the project carries its own routing (`projects.alert_email` /
-`alert_webhook` — an override replaces the global recipients for that project, it does not add to
-them). The loop always spawns, because project routing can appear at runtime; while *nothing* is
+`thermite_core::alerts::claim` every minute. Only projects in `instance` (id 1) inherit
+`THERMITE_ALERT_EMAIL` and `THERMITE_ALERT_WEBHOOK`. Project routing overrides each channel
+independently. Other orgs use only their own project settings. Check both claim eligibility
+and delivery, or configuring just email could leak a private issue to the global webhook.
+Claim and delivery both skip organizations without members, without spending retries.
+The loop always spawns, because project routing can appear at runtime; while *nothing* is
 configured anywhere, the backlog floor rides along with the clock so enabling alerting later
-starts clean. Invariants:
+starts clean. Boot warns if either environment default is set and `instance` has no projects.
 
+- **Project email overrides accept up to five recipients.** Allow 60 recipient sends per
+  organization and 60 across all organizations of the current owner per rolling hour, including
+  personal projects and retries. Reserve both budgets together before SMTP. An ownerless
+  `instance` uses just the organization budget. A missing owner elsewhere, database error or
+  exhausted budget blocks email and triggers normal retry backoff. Webhooks continue independently.
+- **All project webhooks require HTTPS, including in `instance`.** At delivery, refuse local and special-purpose
+  destinations from the IANA [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/)
+  and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) registries,
+  including NAT64 targets (`64:ff9b::/96` and `64:ff9b:1::/48`). Check literal IPs
+  and every DNS answer, rejecting mixed public/private answers. Connect only to checked addresses
+  with the original hostname for TLS, without proxies or redirects. Only the operator's
+  `THERMITE_ALERT_WEBHOOK` may use HTTP or internal destinations. A blocked override never
+  falls back to the environment webhook.
 - **The alert columns are independent of the triage lease/ack columns.** An agent acking its work
   says nothing about whether a human was told; do not "simplify" the two consumers into one flag.
 - **At-least-once, per channel**: a row is settled only after every configured channel succeeded,
@@ -453,31 +529,29 @@ Three things to preserve:
 
 ### Dashboard
 
-`/dashboard` (all projects with attention flags — new issues, failing cron monitors, dead-lettered
-alerts — read from `api::overview`, counters and rollups only), `/projects`, `/projects/{slug}`,
+`/dashboard` (active organization’s projects with attention flags — new issues, failing cron monitors, dead-lettered
+alerts — read from `api::overview`, including 24-hour trace and agent run counts), `/projects`, `/projects/{slug}`,
 `/projects/{slug}/settings` (rename, alert routing, component keys, deletion — configuration lives
 here, the projects list only shows what you copy into an SDK), `/issues/{id}`, `/playground`,
-`/settings` (display name, API keys, passkeys). The data functions in `src/errors_data.rs` call
+`/settings` (display name, organizations, invitations, API keys, passkeys). The data functions in `src/errors_data.rs` call
 `thermite-core` directly rather than round-tripping through `/api/v1`.
 
-**One project can be public.** `THERMITE_DEMO_PROJECT` names a slug anyone may read without a
-session: `errors_data.rs` decides per request (`Reader` / `allow_read`) and every read that can
+**One project can be public.** `THERMITE_DEMO_PROJECT` reserves a slug in `instance` for the public
+board and feed. Signed-in readers outside that org get the same visitor view as anonymous
+readers. `errors_data.rs` decides per request (`Reader` / `allow_read`) and every read that can
 serve a visitor checks the project it is about to return — issue- and event-id reads resolve the
 project first. `get_project` withholds the DSN, component keys and alert routing from a visitor;
-writes keep requiring a session, and the pages hide the controls. The MCP and REST surfaces are
+writes require membership in the active org, and visitor pages hide the controls. The MCP and REST surfaces are
 untouched. The rule is a pure function with tests; keep it that way. While the flag is set,
 `server::demo_feed` raises a playground event into that project every 10 to 30 minutes at the
 release it last saw, so the demo never goes flat and never reads as a new deploy. The tick also
 recreates the project if it is missing and seeds it if it has no issues: the project is declared
 by configuration, so deleting it is a reset, not an outage.
 
-**Or the whole instance can be the demo.** `THERMITE_DEMO_AUTOLOGIN` mounts `GET /demo`
-(`src/server/demo_login.rs`), which signs anyone in as the shared `demo` user and sends them on
-to `?next=` (local paths only, or `/dashboard`). Projects are instance-wide, so every visitor is
-a writer on all of them — that is what demo.thermite.rs is for and what no other instance should
-ever set; the route does not exist without the flag and boot warns. `ctx::require_user` and the
-login page send an anonymous visitor to `/demo` instead of the login form while it is on, and
-`THERMITE_DEMO_URL` points the landing page's "See the live demo" button at that instance.
+**The live demo is the read-only project.** Point the landing page button at its board with
+`THERMITE_DEMO_URL=https://thermite.rs/projects/<slug>`. Without that override it links to
+the local public board if configured. Visitors need no account. Private pages still require
+normal sign-in. The local Compose demo uses `/projects/playground`.
 
 **Hosted signup can sit behind a waitlist.** `THERMITE_WAITLIST` (`src/waitlist.rs`) turns the
 landing and pricing pages' signup buttons into a form that writes to the `waitlist` table, one
@@ -499,14 +573,11 @@ docs header's "Home" renders only while the flag is on (`errors_data::site_enabl
 dashboard shell's mark points at `/dashboard` in both modes. The waitlist form and `THERMITE_DEMO_URL` live on the
 landing page, so they need no gate of their own. thermite.rs sets it; nothing else should.
 
-**The demo instance is not the marketing site.** `THERMITE_SITE_URL` names the instance that is,
-and the pages this one does not serve `302` there instead of answering `404` — a visitor who
-reached demo.thermite.rs/pricing gets the page. `/` still goes to `/dashboard`: the front door of
-an instance whose whole point is the dashboard stays its own, and the autologin hop signs the
-visitor in from there. The host comes from configuration and only the paths `site_route` already
-matched are appended, so it can never redirect anywhere the operator did not name. Unset is the
-default and what every self-hosted instance wants: sending a self-hoster's visitors to thermite.rs
-is not a behaviour anyone opts into by accident.
+**A separate demo host** uses `THERMITE_DEMO_PROJECT` and `THERMITE_SITE_URL` with
+`THERMITE_SITE` off. This combination selects the demo share card and site-wide noindex.
+A public board on the marketing site leaves its sitemap and share card intact.
+`THERMITE_SITE_URL` redirects missing marketing pages to that origin. Only the paths
+matched by `site_route` are appended. `/` still redirects to `/dashboard`.
 
 The issue page links releases and in-app frames into the project's `repo_url`
 (`src/models/repo_links.rs`: commit, compare and blob URLs per forge), and only when the release
@@ -683,7 +754,10 @@ for emailed codes. SMTP (`SMTP_HOST` + `SMTP_PORT` + `SMTP_FROM`, optional `SMTP
 `SMTP_PASSWORD` / `SMTP_SECURITY`) is otherwise optional. Then optional
 `THERMITE_MAX_ENVELOPE_BYTES` / `THERMITE_RATE_LIMIT_PER_MINUTE`, optional `THERMITE_DSN` +
 `THERMITE_RELEASE` + `ENVIRONMENT` for self-reporting (see "Self-reporting" below), optional
-`THERMITE_SITE` / `THERMITE_SITE_URL` for the marketing pages (both "Dashboard"), and
+`THERMITE_SITE` / `THERMITE_SITE_URL` for marketing pages, `THERMITE_DEMO_PROJECT` for the
+read-only public project in org 1, `THERMITE_DEMO_URL` for the landing page button,
+`THERMITE_ALLOWED_EMAILS` / `THERMITE_ALLOWED_EMAIL_DOMAINS` for independent registration,
+`THERMITE_ALERT_EMAIL` / `THERMITE_ALERT_WEBHOOK` for org 1 defaults, and
 `ANALYTICS_SITE` + `ANALYTICS_KEY` for thermite.rs's own analytics (read only with the site on).
 
 ### Styling

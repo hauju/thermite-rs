@@ -46,12 +46,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     // Already signed in: continue where the visitor was headed.
     let session = auth::topcoat::user_session(cx).await?;
     let terms_pending = session.terms_pending();
-    if session.data().is_ok() {
+    if super::ctx::user(cx).await.is_some() {
         return Err(redirect(redirect_url).into());
-    }
-    // A public sandbox has no login form: it signs the visitor in itself.
-    if crate::errors_data::demo_autologin() {
-        return Err(redirect("/demo").into());
     }
     let locale = Locale::from_headers(request::headers(cx));
     let site = crate::errors_data::site_enabled();

@@ -80,8 +80,19 @@ pub async fn token(state: AppState, Form(form): Form<TokenForm>) -> Response {
     let key_name = format!("{client_name} ({})", entry.client_id);
 
     // Mint a long-lived opaque token that the API/MCP dual-auth path validates.
-    let access_token = match api_key::create(&state.db, entry.user_id, &key_name).await {
+    let access_token = match api_key::issue(
+        &state.db,
+        entry.user_id,
+        &entry.org_ids,
+        &key_name,
+        Some(&entry.client_id),
+    )
+    .await
+    {
         Ok((token, _)) => token,
+        Err(crate::models::AppError::Unauthorized) => {
+            return token_error(StatusCode::BAD_REQUEST, "invalid_grant");
+        }
         Err(e) => {
             tracing::error!("failed to mint MCP access token: {e}");
             return token_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error");

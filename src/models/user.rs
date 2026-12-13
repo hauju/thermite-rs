@@ -43,6 +43,8 @@ pub struct UserEntity {
 /// The signed-in user, as the pages see it. Mirrors `auth::LoggedInData` without the id token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LoggedInData {
+    pub org: crate::server::org::Membership,
+    pub orgs: Vec<crate::server::org::Membership>,
     pub id: String,
     pub sub: String,
     pub email: String,
@@ -51,14 +53,21 @@ pub struct LoggedInData {
 }
 
 #[cfg(feature = "server")]
-impl From<auth::LoggedInData> for LoggedInData {
-    fn from(data: auth::LoggedInData) -> Self {
-        Self {
+impl LoggedInData {
+    pub fn from_session(
+        data: auth::LoggedInData,
+        orgs: Vec<crate::server::org::Membership>,
+        selected: Option<i64>,
+    ) -> Option<Self> {
+        let org = crate::server::org::resolve(&orgs, selected)?.clone();
+        Some(Self {
+            org,
+            orgs,
             id: data.id,
             sub: data.sub,
             email: data.email,
             username: data.username,
             avatar_url: data.avatar_url,
-        }
+        })
     }
 }

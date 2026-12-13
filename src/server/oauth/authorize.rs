@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tower_sessions::Session;
 
 use super::store::{self, OAuthClientEntity};
+use crate::server::org::{self, Membership};
 use crate::server::state::AppState;
 
 const PENDING_KEY: &str = "oauth_pending";
@@ -110,11 +111,8 @@ pub async fn resume(state: AppState, session: Session, user: auth::UserSession) 
     render_consent_or_login(&state, &session, user, &client, &pending.redirect_uri).await
 }
 
-#[derive(Debug, Deserialize)]
-pub struct DecisionForm {
-    csrf_token: String,
-    decision: String,
-}
+// Each checked box submits another org_id.
+type DecisionForm = Vec<(String, String)>;
 
 /// `POST /oauth/authorize/decision`
 pub async fn decision(
@@ -130,11 +128,25 @@ pub async fn decision(
     }
     let stored_csrf: Option<String> = session.get(CSRF_KEY).await.ok().flatten();
     let _ = session.remove::<String>(CSRF_KEY).await;
-    if stored_csrf.as_deref() != Some(form.csrf_token.as_str()) {
+    let field = |key: &str| form.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    if stored_csrf.is_none() || stored_csrf.as_deref() != field("csrf_token") {
         return (StatusCode::FORBIDDEN, "Invalid CSRF token").into_response();
     }
 
     let pending: Option<PendingAuthorize> = session.get(PENDING_KEY).await.ok().flatten();
+    let approved = field("decision") == Some("approve");
+    let mut chosen = Vec::new();
+    for (_, value) in form.iter().filter(|(k, _)| k == "org_id") {
+        let Ok(id) = value.parse::<i64>() else {
+            return error_page("Invalid organization.");
+        };
+        if !chosen.contains(&id) {
+            chosen.push(id);
+        }
+    }
+    if approved && chosen.is_empty() {
+        return resume(state, session, user).await;
+    }
     let Some(pending) = pending else {
         return error_page("No pending authorization.");
     };
@@ -143,9 +155,19 @@ pub async fn decision(
         return Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response();
     };
 
+    let user_id = match uuid::Uuid::parse_str(&user.id) {
+        Ok(id) => id,
+        Err(_) => return error_page("Invalid session."),
+    };
+    let Ok(orgs) = org::session_memberships(&state.db, user_id).await else {
+        return error_page("Internal error.");
+    };
+    if orgs.is_empty() {
+        return Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response();
+    }
     let _ = session.remove::<PendingAuthorize>(PENDING_KEY).await;
 
-    if form.decision != "approve" {
+    if !approved {
         return redirect_error(
             &pending.redirect_uri,
             "access_denied",
@@ -153,10 +175,9 @@ pub async fn decision(
         );
     }
 
-    let user_id = match uuid::Uuid::parse_str(&user.id) {
-        Ok(id) => id,
-        Err(_) => return error_page("Invalid session."),
-    };
+    if !chosen.iter().all(|id| orgs.iter().any(|o| o.id == *id)) {
+        return error_page("You are not a member of that organization.");
+    }
     let code = match crypto::generate_invitation_token() {
         Ok(c) => c,
         Err(_) => return error_page("Internal error."),
@@ -165,7 +186,7 @@ pub async fn decision(
     // Remember the approval, so the *next* prompt from this client is not flagged as new — and
     // one from a look-alike still is. Recorded before the code is minted: a failure here must
     // not lose the grant, but a grant that succeeded must never leave the client unknown.
-    if let Err(e) = store::record_approval(&state.db, user_id, &pending.client_id).await {
+    if let Err(e) = store::record_approval(&state.db, user_id, &pending.client_id, &chosen).await {
         tracing::warn!("could not record OAuth client approval: {e}");
     }
     // `expires_at` is set from the database clock (see store::insert_code).
@@ -178,6 +199,7 @@ pub async fn decision(
             redirect_uri: &pending.redirect_uri,
             code_challenge: &pending.code_challenge,
             user_id,
+            org_ids: &chosen,
             scope: &pending.scope,
             ttl_seconds: CODE_TTL_SECONDS,
         },
@@ -204,21 +226,35 @@ async fn render_consent_or_login(
 ) -> Response {
     match user.data() {
         Ok(user) => {
-            let csrf = crypto::generate_csrf_token().unwrap_or_default();
+            let Ok(csrf) = crypto::generate_csrf_token() else {
+                return error_page("Could not render consent.");
+            };
             if session.insert(CSRF_KEY, &csrf).await.is_err() {
                 return error_page("Could not render consent.");
             }
 
             // Unknown-before clients are flagged. On any error here we treat the client as new:
             // a spurious warning costs a moment's attention, a missing one costs the account.
-            let seen_before = match uuid::Uuid::parse_str(&user.id) {
-                Ok(user_id) => store::has_approved_before(&state.db, user_id, &client.client_id)
-                    .await
-                    .unwrap_or(false),
-                Err(_) => false,
+            let Ok(id) = uuid::Uuid::parse_str(&user.id) else {
+                return error_page("Invalid session.");
             };
-
-            consent_page(client, &user.email, &csrf, redirect_uri, seen_before)
+            let Ok(orgs) = org::session_memberships(&state.db, id).await else {
+                return error_page("Internal error.");
+            };
+            if orgs.is_empty() {
+                return Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response();
+            }
+            let seen_before = store::approved_orgs(&state.db, id, &client.client_id)
+                .await
+                .unwrap_or_default();
+            consent_page(
+                client,
+                &user.email,
+                &csrf,
+                redirect_uri,
+                &seen_before,
+                &orgs,
+            )
         }
         Err(_) => Redirect::to("/login?redirect_url=/oauth/authorize/resume").into_response(),
     }
@@ -300,8 +336,14 @@ fn consent_page(
     email: &str,
     csrf: &str,
     redirect_uri: &str,
-    seen_before: bool,
+    seen_before: &[i64],
+    orgs: &[Membership],
 ) -> Response {
+    let checked = if orgs.len() == 1 { " checked" } else { "" };
+    let choices = orgs.iter().map(|o| format!(
+        r#"<label style="display:block;overflow-wrap:anywhere"><input type="checkbox" name="org_id" value="{}"{checked}> {} ({}){}</label>"#,
+        o.id, html_escape(&o.slug), html_escape(&o.role), if seen_before.contains(&o.id) {""} else {" <strong>First use</strong>"}
+    )).collect::<String>();
     let app_name = client
         .client_name
         .clone()
@@ -310,12 +352,12 @@ fn consent_page(
     // Anyone can register a client under any name, so the name is decoration. These two lines
     // are the ones with security value: where the token would be sent, and whether this
     // approval has ever been granted before.
-    let first_use = if seen_before {
+    let first_use = if orgs.iter().all(|o| seen_before.contains(&o.id)) {
         String::new()
     } else {
-        "<div class=\"warn\"><strong>You have not approved this application before.</strong> \
+        "<div class=\"warn\"><strong>You have not approved this application before in the organizations marked “First use”.</strong> \
          If you did not just start connecting it, close this page — approving grants full \
-         access to every project and error payload.</div>"
+         access to projects and error payloads in the selected organizations.</div>"
             .to_string()
     };
 
@@ -347,13 +389,13 @@ fn consent_page(
     <h1>Authorize {app}</h1>
     <p class="muted">Signed in as {email}</p>
     <div class="scope">
-      <strong>{app}</strong> is requesting full access to your account via the Model Context
-      Protocol: every project, issue and error payload.
+      <strong>{app}</strong> is requesting full access within your role to projects, issues and error payloads in the organizations you select. Each can revoke its own access.
       <div class="target">Access will be sent to <code>{host}</code></div>
     </div>
     {first_use}
     <form method="post" action="/oauth/authorize/decision">
       <input type="hidden" name="csrf_token" value="{csrf}">
+      <fieldset><legend>Connect one or more organizations</legend>{choices}</fieldset>
       <div class="row">
         <button class="deny" type="submit" name="decision" value="deny">Deny</button>
         <button class="approve" type="submit" name="decision" value="approve">Approve</button>
@@ -400,7 +442,14 @@ mod tests {
             "ops@company.example",
             "csrf-token",
             "https://claude.ai/api/mcp/auth_callback",
-            seen_before,
+            if seen_before { &[1] } else { &[] },
+            &[Membership {
+                id: 1,
+                slug: "test".into(),
+                role: "member".into(),
+                personal: false,
+                user_id: uuid::Uuid::nil(),
+            }],
         );
         let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await
@@ -452,7 +501,8 @@ mod tests {
             "ops@company.example",
             "csrf",
             "https://evil.example/cb",
-            false,
+            &[],
+            &[],
         );
         let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
             .await

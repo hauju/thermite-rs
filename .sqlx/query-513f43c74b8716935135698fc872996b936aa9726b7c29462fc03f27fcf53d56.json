@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH accepted AS (\n        DELETE FROM organization_invites i USING users u, organizations o\n        WHERE i.hash=$1 AND i.expires_at>now() AND u.id=$2 AND lower(u.email)=i.email\n          AND o.id=i.org_id AND NOT o.personal\n        RETURNING i.org_id,i.role)\n        INSERT INTO organization_members SELECT org_id,$2,role FROM accepted\n        ON CONFLICT DO NOTHING RETURNING org_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "org_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "organization_members",
+            "name": "org_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "513f43c74b8716935135698fc872996b936aa9726b7c29462fc03f27fcf53d56"
+}

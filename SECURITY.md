@@ -46,11 +46,6 @@ argument that one of them is *wrong* is welcome as a normal issue.
 - **Ingest is reachable by anything on the internet, without a session.** That is what an error
   tracker is. It authenticates on the DSN key alone, and deliberately carries no session or CSRF
   token.
-- **Thermite is single-tenant. Every account is a full operator over every project.** There is no
-  per-user authorization model and no owner column on `projects`. This is why registration is closed
-  by default — on a fresh instance only the first account may register, and `THERMITE_ALLOWED_EMAILS`
-  / `THERMITE_ALLOWED_EMAIL_DOMAINS` govern it thereafter. Do not run a shared instance for people
-  who should not see each other's errors.
 - **Rate limits are approximate.** Per-IP and per-project quotas are counted in-process, so a
   multi-node deployment enforces roughly N times the configured limit. Enforcing an approximate quota
   exactly would cost a network round trip per event.
@@ -64,8 +59,9 @@ argument that one of them is *wrong* is welcome as a normal issue.
 If you are looking for somewhere to start, these are the areas where a real problem would matter
 most:
 
-- **Cross-project data access.** Any path where one project's DSN key, API key or OAuth token reaches
-  another project's issues, events or configuration.
+- **Cross-organization access.** A session, API key or OAuth token reaching projects outside
+  its authorized organizations, or retaining access after membership is removed.
+- **DSN scope.** A DSN permitting reads or ingest into another project.
 - **Unauthenticated work amplification in ingest.** A small request that causes large memory,
   storage or CPU cost before the DSN key is checked. Authentication strictly precedes body decoding
   and envelope parsing for exactly this reason, and the item list is capped — a way around either is

@@ -104,7 +104,8 @@ struct Target {
 /// The project the configuration names, created if it does not exist.
 async fn ensure_project(state: &AppState, slug: &str) -> Result<Target, AppError> {
     let thermite = &state.thermite;
-    let projects = thermite_core::api::projects::all(&thermite.db, &thermite.config)
+    let org = thermite_core::api::OrgId(1);
+    let projects = thermite_core::api::projects::all(&thermite.db, org, &thermite.config, false)
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let (id, dsn, empty) = match projects.into_iter().find(|p| p.slug == slug) {
@@ -113,6 +114,7 @@ async fn ensure_project(state: &AppState, slug: &str) -> Result<Target, AppError
             tracing::warn!(project = %slug, "demo project is missing; recreating it");
             let created = admin::create_project(
                 &thermite.db,
+                org,
                 &thermite.config,
                 &NewProject {
                     slug: slug.to_string(),
@@ -219,6 +221,30 @@ mod tests {
             assert!(DEMO_KINDS.iter().any(|k| k.id == *kind), "{kind}");
         }
         assert!(SEED.iter().map(|s| s.3).sum::<usize>() >= 25);
+    }
+
+    #[sqlx::test]
+    async fn another_org_cannot_claim_the_demo_slug(pool: PgPool) {
+        use thermite_core::api::{OrgId, admin};
+        let mut config = thermite_core::Config::from_env("http://localhost");
+        config.demo_project = Some("demo".into());
+        let org =
+            sqlx::query_scalar("INSERT INTO organizations(slug) VALUES ('other') RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let body = admin::NewProject {
+            slug: "demo".into(),
+            name: None,
+        };
+        assert!(
+            admin::create_project(&pool, OrgId(org), &config, &body)
+                .await
+                .is_err()
+        );
+        let state = test_state(Database::from_pool(pool.clone()));
+        let target = ensure_project(&state, "demo").await.unwrap();
+        assert_eq!(OrgId(1).project(&pool, "demo").await.unwrap(), target.id);
     }
 
     #[sqlx::test]

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM organization_transfers t USING organization_members m\n         WHERE t.org_id=$1 AND t.id=$2 AND t.expires_at>statement_timestamp()\n           AND m.org_id=t.org_id AND m.user_id=t.proposed_by AND m.role='owner'\n         RETURNING t.proposed_by, t.target",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "proposed_by",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "organization_transfers",
+            "name": "proposed_by"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "target",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "organization_transfers",
+            "name": "target"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e9793f518e1709dca4d39ee8e6cd22af621ca83430b29f31c7e9fed70285a521"
+}

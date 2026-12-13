@@ -1,5 +1,5 @@
 //! Project-scoped agent activity over the last 24 hours of received spans.
-use super::traces::project;
+use super::OrgId;
 use crate::AppResult;
 use serde::Serialize;
 use sqlx::PgPool;
@@ -56,14 +56,15 @@ pub struct Report {
 }
 
 pub async fn dashboard(
+    axum::Extension(org): axum::Extension<OrgId>,
     axum::extract::State(state): axum::extract::State<crate::ThermiteState>,
     axum::extract::Path(slug): axum::extract::Path<String>,
 ) -> AppResult<axum::Json<Report>> {
-    Ok(axum::Json(report(&state.db, &slug).await?))
+    Ok(axum::Json(report(&state.db, org, &slug).await?))
 }
 
-pub async fn report(db: &PgPool, slug: &str) -> AppResult<Report> {
-    let id = project(db, slug).await?;
+pub async fn report(db: &PgPool, org: OrgId, slug: &str) -> AppResult<Report> {
+    let id = org.project(db, slug).await?;
     Ok(Report {
         stats: stats(db, id).await?,
         models: models(db, id).await?,

@@ -6,6 +6,7 @@
 //! Thermite still never calls a model — these rows arrive over the API from whatever agent drained
 //! the triage queue, which is why every row records its `source`.
 
+use super::OrgId;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -76,16 +77,22 @@ pub struct NewAnalysis {
 }
 
 pub async fn create(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(issue_id): Path<i64>,
     Json(body): Json<NewAnalysis>,
 ) -> AppResult<(StatusCode, Json<Analysis>)> {
-    let analysis = record(&state.db, issue_id, body).await?;
+    let analysis = record(&state.db, org, issue_id, body).await?;
     Ok((StatusCode::CREATED, Json(analysis)))
 }
 
 /// Shared with the MCP `post_analysis` tool.
-pub async fn record(db: &PgPool, issue_id: i64, body: NewAnalysis) -> AppResult<Analysis> {
+pub async fn record(
+    db: &PgPool,
+    org: OrgId,
+    issue_id: i64,
+    body: NewAnalysis,
+) -> AppResult<Analysis> {
     if body.summary.trim().is_empty() {
         return Err(AppError::BadRequest("summary must not be empty".into()));
     }
@@ -103,9 +110,9 @@ pub async fn record(db: &PgPool, issue_id: i64, body: NewAnalysis) -> AppResult<
     // a 500. The project's repository comes back in the same round trip: it is what `fix_url` is
     // validated against.
     let owner: Option<(Option<String>,)> = sqlx::query_as(
-        "select p.repo_url from issues i join projects p on p.id = i.project_id where i.id = $1",
+        "select p.repo_url from issues i join projects p on p.id = i.project_id where i.id = $1 and p.org_id = $2",
     )
-    .bind(issue_id)
+    .bind(issue_id).bind(org.0)
     .fetch_optional(db)
     .await?;
     let Some((repo_url,)) = owner else {
@@ -138,9 +145,11 @@ pub async fn record(db: &PgPool, issue_id: i64, body: NewAnalysis) -> AppResult<
 }
 
 pub async fn list(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(issue_id): Path<i64>,
 ) -> AppResult<Json<Vec<Analysis>>> {
+    super::issues::project_slug_of_issue(&state.db, org, issue_id).await?;
     Ok(Json(for_issue(&state.db, issue_id).await?))
 }
 

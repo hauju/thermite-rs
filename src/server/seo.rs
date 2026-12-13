@@ -6,7 +6,7 @@
 //! `Disallow` would do the opposite of what is wanted twice over — a blocked URL can still be
 //! indexed from links alone, and link-preview crawlers honour `robots.txt` too, so an issue link
 //! pasted into a chat would lose its card. The whole demo instance is `noindex` for the same
-//! reason: it duplicates every marketing page, but its links must still unfurl.
+//! reason: it shares documentation with the main site, but its links must still unfurl.
 
 use axum::Router;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, header};
@@ -39,13 +39,13 @@ const PUBLIC_PAGES: &[&str] = &[
 /// The application behind the login and the routes that sign a visitor in. What a crawler
 /// gets here is a redirect to the login, which does not belong in a search result.
 const NOINDEX_PREFIXES: &[&str] = &[
+    "/invite",
     "/dashboard",
     "/projects",
     "/issues",
     "/settings",
     "/playground",
     "/login",
-    "/demo",
     // The consent page: HTML that a Disallow alone would still let into the index.
     "/oauth",
 ];
@@ -181,7 +181,6 @@ mod tests {
             "/projects/demo",
             "/issues/7",
             "/login",
-            "/demo",
             "/oauth/authorize",
         ] {
             assert!(is_noindex_path(path), "{path}");

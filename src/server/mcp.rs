@@ -8,7 +8,7 @@
 //! Auth is two-layered: [`mcp_auth_challenge`] does a presence-only check at the
 //! edge (no credential → `401` + `WWW-Authenticate` pointing at the
 //! protected-resource metadata, which triggers the OAuth discovery flow); each
-//! tool then performs the real API-key / JWT validation.
+//! tool then performs the real API-key validation.
 
 use std::sync::Arc;
 
@@ -75,6 +75,62 @@ impl McpTools {
     fn db(&self) -> &sqlx::PgPool {
         &self.state.thermite.db
     }
+}
+
+/// A selection mistake is a tool failure, so clients can correct the call
+/// without restarting OAuth.
+macro_rules! selected {
+    ($result:expr) => {
+        match $result {
+            Ok(value) => value,
+            Err(message) => return present::<()>(Err(AppError::BadRequest(message))),
+        }
+    };
+}
+
+fn project_target<'a, 'p>(
+    auth: &'a ApiAuth,
+    organization: Option<&str>,
+    project: &'p str,
+) -> Result<(&'a super::org::Membership, &'p str), String> {
+    let (organization, slug) = match project.split_once('/') {
+        Some((prefix, slug)) => {
+            if organization.is_some_and(|o| o != prefix) {
+                return Err("The organization and project prefix disagree.".into());
+            }
+            (Some(prefix), slug)
+        }
+        None => (organization, project),
+    };
+    Ok((auth.act_in(organization)?, slug))
+}
+
+/// Only unqualified, read-only lists fan out. Preserve the original shape
+/// whenever the result covers one organization.
+async fn list_in<'a, T: Serialize, F: Future<Output = AppResult<T>>>(
+    auth: &ApiAuth,
+    organization: Option<&str>,
+    project: Option<&'a str>,
+    fetch: impl Fn(&super::org::Membership, Option<&'a str>) -> F,
+) -> Result<CallToolResult, McpError> {
+    if let Some(project) = project {
+        let (org, slug) = selected!(project_target(auth, organization, project));
+        return present(fetch(org, Some(slug)).await);
+    }
+    if organization.is_some() || auth.orgs.len() == 1 {
+        let org = selected!(auth.act_in(organization));
+        return present(fetch(org, None).await);
+    }
+    let mut results = std::collections::BTreeMap::new();
+    for org in &auth.orgs {
+        match fetch(org, None).await {
+            Ok(result) => {
+                results.insert(&org.slug, result);
+            }
+            Err(error) => return present::<()>(Err(error)),
+        }
+    }
+    present(Ok(results))
 }
 
 /// Renders a result for the caller.
@@ -160,7 +216,23 @@ fn setup_of(base_url: &str, project: admin::CreatedProject, created: bool) -> Se
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListProjects {
+    /// Organization slug. Omit for all connected organizations.
+    pub organization: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VerifyProject {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
+    #[serde(flatten)]
+    pub verification: VerifyInput,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListIssues {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
     /// Project slug, as shown by `list_projects`.
     pub project: String,
     /// `unresolved`, `resolved` or `ignored`. Omit for all.
@@ -186,6 +258,8 @@ pub struct ListIssues {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NewProject {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
     /// URL-safe identifier used in API paths: letters, digits, '-' and '_'.
     pub slug: String,
     /// Display name. Defaults to the slug.
@@ -195,17 +269,23 @@ pub struct NewProject {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct IssueRef {
+    /// Organization slug. Required with multiple organizations.
+    pub organization: Option<String>,
     pub issue_id: i64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct EventRef {
+    /// Organization slug. Required with multiple organizations.
+    pub organization: Option<String>,
     /// The event id the SDK assigned, as it appears in application logs.
     pub event_id: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TraceRef {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
     pub project: String,
     /// The 32 hexadecimal digits from the event's contexts.trace.trace_id.
     pub trace_id: String,
@@ -213,12 +293,16 @@ pub struct TraceRef {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProjectRef {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
     /// Project slug, as shown by `list_projects`.
     pub project: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct StatsInput {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
     pub project: String,
     /// `24h` (default), `7d` or `30d`.
     #[serde(default)]
@@ -227,6 +311,8 @@ pub struct StatsInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TriageInput {
+    /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
+    pub organization: Option<String>,
     /// Restrict to one project.
     #[serde(default)]
     pub project: Option<String>,
@@ -245,11 +331,15 @@ pub struct TriageInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct NotificationRef {
+    /// Organization slug. Required with multiple organizations.
+    pub organization: Option<String>,
     pub notification_id: i64,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PostAnalysis {
+    /// Organization slug. Required with multiple organizations.
+    pub organization: Option<String>,
     pub issue_id: i64,
     /// One-line conclusion.
     pub summary: String,
@@ -274,6 +364,8 @@ pub struct PostAnalysis {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FixRecordInput {
+    /// Organization slug. Omit along with project for all connected organizations.
+    pub organization: Option<String>,
     /// Restrict to one project. Omit for every project.
     #[serde(default)]
     pub project: Option<String>,
@@ -284,6 +376,8 @@ pub struct FixRecordInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SetStatus {
+    /// Organization slug. Required with multiple organizations.
+    pub organization: Option<String>,
     pub issue_id: i64,
     /// `resolved`, `ignored` or `unresolved`.
     pub status: String,
@@ -296,15 +390,33 @@ pub struct SetStatus {
 
 #[tool_router]
 impl McpTools {
+    #[tool(description = "Show the organizations and current roles this credential reaches.")]
+    pub async fn whoami(
+        &self,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        present(Ok(serde_json::json!({"organizations": auth.orgs})))
+    }
+
     #[tool(
         description = "List projects reporting errors to Thermite, with their unresolved issue count and events in the last 24 hours."
     )]
     pub async fn list_projects(
         &self,
         Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ListProjects>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(projects::all(self.db(), &self.state.thermite.config).await)
+        let auth = self.authenticate(&parts).await?;
+        list_in(&auth, input.organization.as_deref(), None, |org, _| {
+            projects::all(
+                self.db(),
+                org.scope(),
+                &self.state.thermite.config,
+                org.manages(),
+            )
+        })
+        .await
     }
 
     #[tool(
@@ -315,14 +427,26 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<NewProject>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.slug
+        ));
+        if !org.manages() {
+            return present::<()>(Err(AppError::BadRequest(
+                "Project setup requires an owner or admin.".into(),
+            )));
+        }
+        let org = org.scope();
 
         present(
             admin::create_project(
                 self.db(),
+                org,
                 &self.state.thermite.config,
                 &admin::NewProject {
-                    slug: input.slug,
+                    slug: project.to_owned(),
                     name: input.name,
                 },
             )
@@ -338,14 +462,26 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<NewProject>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.slug
+        ));
+        if !org.manages() {
+            return present::<()>(Err(AppError::BadRequest(
+                "Project setup requires an owner or admin.".into(),
+            )));
+        }
+        let org = org.scope();
 
         let config = &self.state.thermite.config;
         let result = admin::setup_project(
             self.db(),
+            org,
             config,
             &admin::NewProject {
-                slug: input.slug,
+                slug: project.to_owned(),
                 name: input.name,
             },
         )
@@ -359,12 +495,18 @@ impl McpTools {
     pub async fn verify_setup(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<VerifyInput>,
+        Parameters(input): Parameters<VerifyProject>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.verification.id
+        ));
+        let org = org.scope();
 
         present(
-            projects::event_bounds(self.db(), &input.id, input.since)
+            projects::event_bounds(self.db(), org, project, input.verification.since)
                 .await
                 .map(|(first, last)| {
                     Verification::from_events(
@@ -384,12 +526,19 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ListIssues>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
 
         present(
             issues::for_project(
                 self.db(),
-                &input.project,
+                org,
+                project,
                 input.status.as_deref(),
                 input.query.as_deref(),
                 input.environment.as_deref(),
@@ -410,8 +559,9 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<IssueRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(issues::detail_of(self.db(), input.issue_id).await)
+        let auth = self.authenticate(&parts).await?;
+        let org = selected!(auth.act_in(input.organization.as_deref())).scope();
+        present(issues::detail_of(self.db(), org, input.issue_id).await)
     }
 
     #[tool(
@@ -422,8 +572,9 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<EventRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(issues::event_by_id(self.db(), &input.event_id).await)
+        let auth = self.authenticate(&parts).await?;
+        let org = selected!(auth.act_in(input.organization.as_deref())).scope();
+        present(issues::event_by_id(self.db(), org, &input.event_id).await)
     }
 
     #[tool(
@@ -434,8 +585,14 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<StatsInput>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(stats::for_project(self.db(), &input.project, input.window.as_deref()).await)
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
+        present(stats::for_project(self.db(), org, project, input.window.as_deref()).await)
     }
 
     #[tool(
@@ -446,10 +603,14 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<StatsInput>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(
-            releases::for_project(self.db(), &input.project, input.window.as_deref(), None).await,
-        )
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
+        present(releases::for_project(self.db(), org, project, input.window.as_deref(), None).await)
     }
 
     #[tool(
@@ -460,8 +621,14 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<TraceRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(traces::get(self.db(), &input.project, &input.trace_id).await)
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
+        present(traces::get(self.db(), org, project, &input.trace_id).await)
     }
 
     #[tool(
@@ -472,10 +639,16 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
         // Older MCP clients only receive structured content for object results.
         present(
-            traces::recent(self.db(), &input.project, true, None)
+            traces::recent(self.db(), org, project, true, None)
                 .await
                 .map(|traces| serde_json::json!({ "traces": traces })),
         )
@@ -489,10 +662,16 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
         present(
             async {
-                let id = traces::project(self.db(), &input.project).await?;
+                let id = org.project(self.db(), project).await?;
                 agents::stats(self.db(), id).await
             }
             .await,
@@ -507,10 +686,16 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
         present(
             async {
-                let id = traces::project(self.db(), &input.project).await?;
+                let id = org.project(self.db(), project).await?;
                 agents::models(self.db(), id)
                     .await
                     .map(|rows| serde_json::json!({"models":rows}))
@@ -527,10 +712,16 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
         present(
             async {
-                let id = traces::project(self.db(), &input.project).await?;
+                let id = org.project(self.db(), project).await?;
                 agents::tools(self.db(), id)
                     .await
                     .map(|rows| serde_json::json!({"tools":rows}))
@@ -547,10 +738,16 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
         present(
             async {
-                let id = traces::project(self.db(), &input.project).await?;
+                let id = org.project(self.db(), project).await?;
                 agents::expensive(self.db(), id)
                     .await
                     .map(|rows| serde_json::json!({"runs":rows}))
@@ -567,8 +764,14 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<ProjectRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(monitors::of_project(self.db(), &input.project).await)
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let org = org.scope();
+        present(monitors::of_project(self.db(), org, project).await)
     }
 
     #[tool(
@@ -579,18 +782,23 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<TriageInput>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-
-        present(
-            triage::pending_items(
-                self.db(),
-                input.project.as_deref(),
-                input.kind.as_deref(),
-                input.level.as_deref(),
-                input.limit,
-            )
-            .await,
+        let auth = self.authenticate(&parts).await?;
+        list_in(
+            &auth,
+            input.organization.as_deref(),
+            input.project.as_deref(),
+            |org, project| {
+                triage::pending_items(
+                    self.db(),
+                    org.scope(),
+                    project,
+                    input.kind.as_deref(),
+                    input.level.as_deref(),
+                    input.limit,
+                )
+            },
         )
+        .await
     }
 
     #[tool(
@@ -601,13 +809,28 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<TriageInput>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = match input.project.as_deref() {
+            Some(project) => {
+                let (org, slug) = selected!(project_target(
+                    &auth,
+                    input.organization.as_deref(),
+                    project
+                ));
+                (org.scope(), Some(slug.to_owned()))
+            }
+            None => (
+                selected!(auth.act_in(input.organization.as_deref())).scope(),
+                None,
+            ),
+        };
 
         present(
             triage::claim_items(
                 self.db(),
+                org,
                 triage::ClaimRequest {
-                    project: input.project,
+                    project,
                     kind: input.kind,
                     level: input.level,
                     limit: input.limit,
@@ -627,8 +850,9 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<NotificationRef>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(triage::ack_item(self.db(), input.notification_id).await)
+        let auth = self.authenticate(&parts).await?;
+        let org = selected!(auth.act_in(input.organization.as_deref())).scope();
+        present(triage::ack_item(self.db(), org, input.notification_id).await)
     }
 
     #[tool(
@@ -639,11 +863,13 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<PostAnalysis>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
+        let auth = self.authenticate(&parts).await?;
+        let org = selected!(auth.act_in(input.organization.as_deref())).scope();
 
         present(
             analyses::record(
                 self.db(),
+                org,
                 input.issue_id,
                 analyses::NewAnalysis {
                     source: "mcp".to_string(),
@@ -668,8 +894,14 @@ impl McpTools {
         Extension(parts): Extension<Parts>,
         Parameters(input): Parameters<FixRecordInput>,
     ) -> Result<CallToolResult, McpError> {
-        self.authenticate(&parts).await?;
-        present(fixes::record(self.db(), input.project.as_deref(), input.limit).await)
+        let auth = self.authenticate(&parts).await?;
+        list_in(
+            &auth,
+            input.organization.as_deref(),
+            input.project.as_deref(),
+            |org, project| fixes::record(self.db(), org.scope(), project, input.limit),
+        )
+        .await
     }
 
     #[tool(
@@ -681,11 +913,13 @@ impl McpTools {
         Parameters(input): Parameters<SetStatus>,
     ) -> Result<CallToolResult, McpError> {
         let auth = self.authenticate(&parts).await?;
+        let org = selected!(auth.act_in(input.organization.as_deref())).scope();
         // The history names who did it: the key's owner, as the dashboard would name them.
         let actor = auth.user.name.clone().unwrap_or(auth.user.email.clone());
         present(
             issues::update_status(
                 self.db(),
+                org,
                 input.issue_id,
                 &input.status,
                 input.in_next_release,
@@ -716,6 +950,7 @@ impl ServerHandler for McpTools {
             )
             .with_instructions(
                 "Thermite collects application errors and groups them into issues.\n\n\
+                 Call whoami for organizations and roles. With several, use org/slug for a project or pass organization, including for ID lookups and claims. Unfiltered lists are keyed by organization.\n\n\
                  To triage: claim_triage takes work off the queue, get_issue gives you the full \
                  stack trace and source context in one call, post_analysis writes your findings \
                  back onto the issue, and ack_triage marks it done.\n\n\

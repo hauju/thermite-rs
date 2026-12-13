@@ -8,7 +8,7 @@ sidebarTitle: Authentication
 
 | Who | Credential | Grants |
 | --- | --- | --- |
-| A human in a browser | Session cookie, issued after sign-in | The whole dashboard |
+| A human in a browser | Session cookie, issued after sign-in | Selected organization’s dashboard |
 | A coding agent | An `oat_` API key, or a token from the OAuth flow | `/mcp` and the REST API |
 | An SDK reporting errors | A DSN public key | Sending events to one project, nothing else |
 
@@ -17,16 +17,47 @@ covered in the [SDKs guide](/docs/guides/sdks). This page is about the other two
 
 ## The trust model
 
-Thermite is single-tenant. **Every authenticated account is a full operator over every project and
-all error data** — there are no roles, no per-project scoping, and no read-only user. The resolved
-identity exists in the code (`ApiAuth`) as the seam future scoping would thread through, but
-nothing consults it today.
+Every project belongs to one organization. Your personal organization is private and is the
+default when you sign in without a selection. Switch organizations in the dashboard sidebar.
+You cannot leave your personal organization or invite anyone into it.
+
+To share projects, create a team in **Settings → Organizations**. Enter an email address,
+choose a role and click **Invite**. Copy the link before leaving the page. Thermite also
+emails it when SMTP is configured. The recipient signs in with that address and accepts.
+Links work once and expire after seven days. You can revoke them in Settings.
+Sending a replacement invalidates the previous link.
+
+You can own three teams in addition to your personal organization and create three teams per
+rolling hour. Invitations count toward two hourly limits, 10 per sender and 30 per team.
+
+If you registered independently, your invitation lets the recipient register even when
+self-registration is closed. If you registered through an invitation, your recipients need
+an existing account or independent access to registration. The whole instance can register
+30 accounts through invitations per rolling hour. Existing accounts can still join teams.
+
+- Members can read and triage issues, see the member list and manage their own keys.
+- Admins can also manage projects, alert routing, member invitations and organization keys.
+- Only the owner can appoint or remove admins, transfer ownership or delete an empty team.
+
+To transfer ownership, select the team and propose a transfer in **Settings → Organizations**.
+The member has seven days to accept or decline there. You can cancel while it’s pending.
+Acceptance requires a free team slot. You then become an admin and your outstanding admin
+invitations expire. Member invitations stay valid while you remain an admin or owner.
+
+Leave a team in **Settings → Organizations**. Owners must transfer ownership first.
+Leaving or being removed revokes your keys for that organization, even if you join again.
+
+On upgrade, **instance** holds existing projects and keys. The earliest operator owns it and
+the others become admins. If it has no owner, sign in with the configured admin email and
+password to claim it. Without an admin credential, the first account ever registered owns
+**instance**. Only projects in
+**instance** inherit server-wide alert recipients. Other projects need their own routing in
+**Project settings**.
 
 <Warning>
-That is why registration is not open to the internet. With `THERMITE_ALLOWED_EMAILS` and
-`THERMITE_ALLOWED_EMAIL_DOMAINS` both unset, only the **first** account may register on a fresh
-instance and registration closes as soon as any user exists — so leaving them unset is safe, but
-leaving the instance unregistered is not.
+With no admin credential or allowlist, anyone who verifies an email address can become
+the first owner. Register before exposing the instance. Later signups require an eligible
+invitation or the operator credential.
 </Warning>
 
 Set either or both to open it up again (comma-separated, matched case-insensitively):
@@ -87,6 +118,10 @@ Both work on `/mcp` and on the REST API under `/api/v1`. A bearer token is a cre
 it is an `oat_` key: Thermite has no external issuer whose signature would mean anything, so a JWT
 is not accepted.
 
+The creator can add a key to another organization in **Settings → API keys**. The token stays
+the same. If it reaches several organizations, select one for REST requests with
+`?organization=acme`. See [MCP](/docs/guides/mcp) for tool arguments and cross-organization lists.
+
 Connecting Claude Code:
 
 ```bash
@@ -111,10 +146,11 @@ header pointing at the protected-resource metadata, which is what starts discove
 Access tokens are opaque `oat_` keys, not JWTs — which is why the metadata advertises no
 `jwks_uri`.
 
-Two things the consent screen does deliberately:
+Select the organizations the client can reach. The same token has a separate entry in each
+organization's API key list. Revoking one entry leaves the others active.
 
-- **It names the redirect target and warns on first use.** A client you have never approved before
-  is called out as such. A spurious warning costs a moment's attention; a missing one costs the
+- **It names the redirect target and warns on first use.** Each organization you have yet to
+  approve for that client is marked **First use**. A spurious warning costs a moment's attention; a missing one costs the
   account.
 - **The issued token is named after the client that asked for it** — `{client name} ({client id})`
   — not a fixed label. It appears in **Settings → API keys** like any other key, and revoking the
@@ -135,9 +171,9 @@ async fn page(cx: &Cx) -> Result<impl View> {
 ```
 
 `ApiAuth` (`src/server/api_auth.rs`) is the machine-facing half: it accepts an `oat_` key and
-resolves the owning user. `thermite-core` ships its read API **unauthenticated**
-and `src/server/thermite.rs` wraps it in that check — inverting it would drag sessions and OAuth
-into the ingest crate.
+checks the creator's current membership and role in each authorized organization.
+The application passes the chosen `OrgId` to `thermite-core` for each request.
+Ingest authenticates separately using the project's DSN.
 
 ## Security middleware
 

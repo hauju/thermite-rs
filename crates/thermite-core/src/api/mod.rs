@@ -29,6 +29,22 @@ use axum::routing::{delete, get, post, put};
 
 use crate::state::ThermiteState;
 
+/// Selected by the application after authentication. Every REST handler
+/// requires this extension, including reads addressed by issue or event id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrgId(pub i64);
+
+impl OrgId {
+    pub async fn project(self, db: &sqlx::PgPool, slug: &str) -> crate::AppResult<i64> {
+        sqlx::query_scalar("select id from projects where slug = $1 and org_id = $2")
+            .bind(slug)
+            .bind(self.0)
+            .fetch_optional(db)
+            .await?
+            .ok_or(crate::AppError::NotFound)
+    }
+}
+
 pub fn routes() -> Router<ThermiteState> {
     Router::new()
         .route("/api/v1/overview", get(overview::list))

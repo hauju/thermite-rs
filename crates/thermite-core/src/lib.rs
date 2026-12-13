@@ -33,9 +33,8 @@ pub fn ingest_routes(state: ThermiteState) -> Router {
 
 /// The read and triage API, **unauthenticated**.
 ///
-/// The caller is expected to layer its own credential check over this. Thermite has no opinion on
-/// what that is — the application crate owns API keys, sessions and OAuth, and inverting the
-/// dependency the other way would drag all of that in here.
+/// The application authenticates each request and supplies the authorized
+/// [`api::OrgId`] as an Axum extension.
 pub fn api_routes(state: ThermiteState) -> Router {
     api::routes().with_state(state)
 }

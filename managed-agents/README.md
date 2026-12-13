@@ -21,8 +21,16 @@ ant apply --dry-run -v agents environments vaults deployments   # the plan
 ant apply agents environments vaults deployments                # create / update
 ```
 
-Then add the API key once (mint an `oat_` key in the Thermite dashboard; the vault file has the
-command). The deployment fires on its own from then on. To try it without waiting:
+For the demo feed, first sign in on the target Thermite instance with
+`THERMITE_ADMIN_EMAIL` and `THERMITE_ADMIN_PASSWORD`. This claims `instance` (org 1)
+if it has no owner. Select **instance**, then mint an `oat_` key in **Settings → API keys**.
+Add it to the vault using the command in `vaults/thermite-demo.yaml`.
+
+**Upgrading through migration 0032?** Replace the existing vault credential with a newly
+minted key. The agent may have used the shared demo account, which this migration deletes
+along with all its keys.
+
+The deployment fires on its own. To try it without waiting:
 
 ```sh
 ant beta:deployments run --deployment-id "$(jq -r '.resources["./deployments/triage.md"].id' claude-lock.json)"

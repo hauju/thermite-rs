@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ensure_personal_org($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ensure_personal_org",
+        "type_info": "Void",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f816cac02bba0000387a2d64713f9998ddc64103f8f40a7e95ee6d5e49228e0a"
+}

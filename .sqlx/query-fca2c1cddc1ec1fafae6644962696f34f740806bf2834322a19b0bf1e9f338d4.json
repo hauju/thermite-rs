@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO organization_transfers (org_id, proposed_by, target)\n                 VALUES ($1,$2,$3) ON CONFLICT (org_id) DO UPDATE\n                 SET id=excluded.id, proposed_by=excluded.proposed_by,\n                     target=excluded.target, expires_at=excluded.expires_at\n                 WHERE organization_transfers.expires_at<=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fca2c1cddc1ec1fafae6644962696f34f740806bf2834322a19b0bf1e9f338d4"
+}

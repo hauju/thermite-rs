@@ -7,6 +7,30 @@ use auth::locale::Locale;
 use auth::types::{AuthTosAcceptance, AuthUser, NewAuthUser};
 use auth::{AuthEmailSender, AuthError, AuthResult, AuthUserStore};
 
+const INVITE_SIGNUPS_PER_HOUR: i32 = 30;
+
+// Auth asks before sending an OTP and again at verification. Neither check
+// spends a slot. At creation the lock keeps a qualifying link live until commit.
+async fn registration_invite(db: &mut sqlx::PgConnection, email: &str) -> AuthResult<bool> {
+    sqlx::query_scalar!(
+        "SELECT i.id FROM organization_invites i JOIN users sender ON sender.id=i.invited_by
+         WHERE i.email=$1 AND i.expires_at>statement_timestamp() AND NOT sender.joined_via_invite
+           AND (SELECT coalesce(sum(count),0) FROM rate_limits WHERE key='invite-signup'
+                AND window_start > statement_timestamp() - interval '1 hour') < $2::int
+         LIMIT 1 FOR SHARE OF i",
+        email,
+        INVITE_SIGNUPS_PER_HOUR,
+    )
+    .fetch_optional(db)
+    .await
+    .map(|row| row.is_some())
+    .map_err(auth_db_error)
+}
+
+fn auth_db_error(error: sqlx::Error) -> AuthError {
+    AuthError::ServerStateError(format!("DB error: {error}"))
+}
+
 /// Implements `AuthUserStore` by reading/writing to PostgreSQL.
 pub struct AppAuthUserStore {
     state: AppState,
@@ -79,18 +103,42 @@ impl AuthUserStore for AppAuthUserStore {
 
     async fn create_user(&self, user: NewAuthUser) -> AuthResult<AuthUser> {
         let id = Uuid::new_v4();
+        let email = user.email.trim().to_lowercase();
+        let config = &self.state.config;
+        // An operator or allowlisted account can register independently, even
+        // if someone invited that address before its first sign-in.
+        let emails = &config.allowed_registration_emails;
+        let domains = &config.allowed_registration_domains;
+        let domain = email.rsplit_once('@').map(|(_, domain)| domain);
+        let mut tx = self.state.db.pool.begin().await.map_err(auth_db_error)?;
+        // The singleton insert serializes competing first signups, including
+        // allowlisted accounts. A failed registration rolls it back too.
+        let signup = sqlx::query!(
+            "INSERT INTO instance_bootstrap (id) SELECT 1 WHERE NOT EXISTS (SELECT FROM users)
+             ON CONFLICT DO NOTHING"
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(auth_db_error)?;
+        let operator = signup.rows_affected() == 1 && config.admin_email.is_none();
+        let bootstrap = operator && emails.is_empty() && domains.is_empty();
+        let needs_invite = !bootstrap
+            && config.admin_email.as_ref() != Some(&email)
+            && !emails.contains(&email)
+            && !domains.iter().any(|d| Some(d.as_str()) == domain);
 
         // created_at / updated_at come from the column defaults, so the database
         // clock stays authoritative (see server::user for the same reasoning).
         let row = sqlx::query!(
-            r#"INSERT INTO users (id, sub, email) VALUES ($1, $2, $3)
+            r#"INSERT INTO users (id, sub, email, joined_via_invite) VALUES ($1, $2, $3, $4)
                RETURNING created_at as "created_at: chrono::DateTime<chrono::Utc>",
                          updated_at as "updated_at: chrono::DateTime<chrono::Utc>""#,
             id,
             user.sub,
             user.email,
+            needs_invite,
         )
-        .fetch_one(&self.state.db.pool)
+        .fetch_one(&mut *tx)
         .await;
 
         let row = match row {
@@ -102,12 +150,37 @@ impl AuthUserStore for AppAuthUserStore {
             // exist, so adopt it rather than failing an otherwise valid login.
             Err(sqlx::Error::Database(ref e)) if e.is_unique_violation() => {
                 tracing::info!("concurrent user creation lost the race; adopting existing row");
+                tx.rollback().await.map_err(auth_db_error)?;
                 return self.adopt_existing(&user).await;
             }
             Err(e) => {
                 return Err(AuthError::ServerStateError(format!("DB insert error: {e}")));
             }
         };
+
+        // Only the winner of the unique insert spends quota. Never commit
+        // an invite-only signup if the invitation changed during verification.
+        if needs_invite
+            && (!registration_invite(&mut tx, &email).await?
+                || !super::rate_limit::check_n(
+                    &mut tx,
+                    "invite-signup",
+                    INVITE_SIGNUPS_PER_HOUR,
+                    1,
+                )
+                .await
+                .map_err(auth_db_error)?)
+        {
+            return Err(AuthError::Unauthorized(
+                "Invitation registration unavailable".into(),
+            ));
+        }
+        if operator {
+            super::org::claim_instance(&mut tx, id)
+                .await
+                .map_err(auth_db_error)?;
+        }
+        tx.commit().await.map_err(auth_db_error)?;
 
         let entity = UserEntity {
             id,
@@ -142,9 +215,12 @@ impl AuthUserStore for AppAuthUserStore {
         Ok(())
     }
 
-    async fn create_personal_organization(&self, _user_id: &str, _email: &str) -> AuthResult<()> {
-        // No-op for now — placeholder for future org support
-        Ok(())
+    async fn create_personal_organization(&self, user_id: &str, _email: &str) -> AuthResult<()> {
+        let id =
+            Uuid::parse_str(user_id).map_err(|e| AuthError::ServerStateError(e.to_string()))?;
+        super::org::personal(&self.state.db, id)
+            .await
+            .map_err(|e| AuthError::ServerStateError(e.to_string()))
     }
 
     /// Records which terms version the user accepted, and when — what oxidt-auth reads back on
@@ -206,13 +282,22 @@ impl AuthUserStore for AppAuthUserStore {
         Ok(crypto::verify_secret(hash, password) && is_admin)
     }
 
-    async fn has_any_users(&self) -> AuthResult<bool> {
-        let exists = sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM users) AS "exists!""#)
-            .fetch_one(&self.state.db.pool)
-            .await
-            .map_err(|e| AuthError::ServerStateError(format!("DB error: {e}")))?;
+    async fn is_invited(&self, email: &str) -> AuthResult<bool> {
+        let mut conn = self.state.db.pool.acquire().await.map_err(auth_db_error)?;
+        registration_invite(&mut conn, &email.trim().to_lowercase()).await
+    }
 
-        Ok(exists)
+    async fn has_any_users(&self) -> AuthResult<bool> {
+        // oxidt-auth uses this only to decide whether to offer first-run OTP.
+        if self.state.config.admin_email.is_some() {
+            return Ok(true);
+        }
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT FROM users) OR EXISTS(SELECT FROM instance_bootstrap) AS "exists!""#
+        )
+        .fetch_one(&self.state.db.pool)
+        .await
+        .map_err(auth_db_error)
     }
 }
 
@@ -256,6 +341,13 @@ impl AuthEmailSender for AppEmailSender {
         expires_in_minutes: u32,
         locale: Locale,
     ) -> AuthResult<()> {
+        let (subject, body) = super::email::sign_in(code, expires_in_minutes, locale);
+        self.send(to_email, subject, body).await
+    }
+}
+
+impl AppEmailSender {
+    pub async fn send(&self, to_email: &str, subject: &str, body: String) -> AuthResult<()> {
         let smtp_config = smtp::SmtpConfig {
             from: self.config.from.clone(),
             host: self.config.host.clone(),
@@ -273,7 +365,6 @@ impl AuthEmailSender for AppEmailSender {
             .parse()
             .map_err(|e| AuthError::BadRequest(format!("Invalid email: {e}")))?;
 
-        let (subject, body) = super::email::sign_in(code, expires_in_minutes, locale);
         let email = smtp::Email::builder(to_mailbox)
             .subject(subject)
             .body(body)
@@ -387,6 +478,81 @@ mod tests {
             store.get_user_by_sub("sub-new").await.unwrap().unwrap().id,
             id.to_string()
         );
+    }
+
+    #[sqlx::test]
+    async fn only_one_distinct_first_signup_can_bootstrap(pool: PgPool) {
+        let store = AppAuthUserStore::new(test_state(Database::from_pool(pool.clone())));
+        let (a, b) = tokio::join!(
+            store.create_user(new_user("alice")),
+            store.create_user(new_user("bob"))
+        );
+        assert!(matches!(
+            (a, b),
+            (Ok(_), Err(AuthError::Unauthorized(_))) | (Err(AuthError::Unauthorized(_)), Ok(_))
+        ));
+        let rows: Vec<bool> = sqlx::query_scalar("SELECT joined_via_invite FROM users")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, [false]);
+        let owners: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM organization_members WHERE org_id=1 AND role='owner'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(owners, 1);
+    }
+
+    #[sqlx::test]
+    async fn only_the_first_allowed_signup_can_claim_instance_without_an_admin(pool: PgPool) {
+        let mut state = test_state(Database::from_pool(pool.clone()));
+        state
+            .config
+            .allowed_registration_domains
+            .push("example.test".into());
+        let store = AppAuthUserStore::new(state);
+        assert!(
+            store
+                .create_user(NewAuthUser {
+                    sub: "outside".into(),
+                    email: "outside@other.test".into()
+                })
+                .await
+                .is_err()
+        );
+        let first = store.create_user(new_user("alice")).await.unwrap();
+        let owner: Uuid = sqlx::query_scalar(
+            "SELECT user_id FROM organization_members WHERE org_id=1 AND role='owner'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(owner.to_string(), first.id);
+        sqlx::query("DELETE FROM users")
+            .execute(&pool)
+            .await
+            .unwrap();
+        store.create_user(new_user("bob")).await.unwrap();
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM organization_members WHERE org_id=1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[sqlx::test]
+    async fn configured_admin_closes_first_signup_even_before_login(pool: PgPool) {
+        let mut state = test_state(Database::from_pool(pool));
+        state.config.admin_email = Some("operator@example.test".into());
+        let store = AppAuthUserStore::new(state);
+        assert!(store.has_any_users().await.unwrap());
+        assert!(matches!(
+            store.create_user(new_user("stranger")).await,
+            Err(AuthError::Unauthorized(_))
+        ));
     }
 
     #[sqlx::test]

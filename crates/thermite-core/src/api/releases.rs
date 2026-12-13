@@ -4,6 +4,7 @@
 //! [`crate::ingest::sessions`] for why, and [`crate::protocol::session`] for the counting rule the
 //! numbers here inherit.
 
+use super::OrgId;
 use std::collections::BTreeMap;
 
 use axum::Json;
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 
 use crate::api::stats::Window;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::state::ThermiteState;
 
 /// Releases returned by default. The list is newest-first and nobody triages the twentieth
@@ -68,12 +69,13 @@ pub struct Releases {
 }
 
 pub async fn list(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(slug): Path<String>,
     Query(query): Query<ReleasesQuery>,
 ) -> AppResult<Json<Releases>> {
     Ok(Json(
-        for_project(&state.db, &slug, query.window.as_deref(), query.limit).await?,
+        for_project(&state.db, org, &slug, query.window.as_deref(), query.limit).await?,
     ))
 }
 
@@ -92,6 +94,7 @@ pub async fn latest_version(db: &PgPool, project_id: i64) -> AppResult<Option<St
 
 pub async fn for_project(
     db: &PgPool,
+    org: OrgId,
     slug: &str,
     window: Option<&str>,
     limit: Option<i64>,
@@ -99,13 +102,7 @@ pub async fn for_project(
     let window = Window::parse(window)?;
     let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 100);
 
-    let project: Option<(i64,)> = sqlx::query_as("select id from projects where slug = $1")
-        .bind(slug)
-        .fetch_optional(db)
-        .await?;
-    let Some((project_id,)) = project else {
-        return Err(AppError::NotFound);
-    };
+    let project_id = org.project(db, slug).await?;
 
     // Newest first by id, which is first-sighting order — the same ordering
     // resolved-until-next-release uses, and the only one that is meaningful for git SHAs.

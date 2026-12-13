@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM organizations WHERE id=$1 AND NOT EXISTS\n        (SELECT 1 FROM projects WHERE org_id=$1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8193f06d03c3d2380ffbe27f10abaf01318e124eff891d43073a7e64efe19c4d"
+}

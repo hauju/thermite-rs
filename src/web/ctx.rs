@@ -15,6 +15,7 @@ use crate::errors_data::Reader;
 use crate::models::AppError;
 use crate::models::user::LoggedInData;
 
+pub const ACTIVE_ORG: &str = "thermite.org";
 const FLASH_KEY: &str = "topcoat.flash";
 
 pub fn session(cx: &Cx) -> Session {
@@ -33,23 +34,45 @@ pub async fn login_data(cx: &Cx) -> Option<auth::LoggedInData> {
 /// The signed-in user, if any. Memoized per request.
 #[memoize]
 pub async fn user(cx: &Cx) -> Option<LoggedInData> {
-    login_data(cx).await.map(LoggedInData::from)
+    let data = login_data(cx).await?;
+    let id = uuid::Uuid::parse_str(&data.id).ok()?;
+    let db = &crate::server::state::AppState::global().db;
+    let orgs = crate::server::org::session_memberships(db, id).await.ok()?;
+    // A cookie can outlive its account. Its memberships cascade on deletion.
+    if orgs.is_empty() {
+        let _ = session(cx)
+            .remove::<auth::LoggedInData>(auth::session::LOGGED_IN_USER_SESSION_KEY)
+            .await;
+        return None;
+    }
+    let selected = session(cx).get(ACTIVE_ORG).await.ok().flatten();
+    LoggedInData::from_session(data, orgs, selected)
 }
 
 /// Who is asking, for the reads that may serve a visitor (see `errors_data::Reader`).
 pub async fn reader(cx: &Cx) -> Reader {
-    Reader::of(user(cx).await.as_ref())
+    if let Some(user) = user(cx).await {
+        return Reader::User(user.org.scope(), user.org.manages());
+    }
+    Reader::Visitor
 }
 
 /// The signed-in user, or a redirect to the login page that returns here.
-///
-/// With demo autologin on, an anonymous visitor goes to `/demo` instead: that instance signs
-/// everyone in, and a login form there would be a dead end.
 pub async fn require_user(cx: &Cx) -> Result<&LoggedInData> {
     match user(cx).await {
         Some(user) => Ok(user),
         None => Err(redirect(sign_in_url(cx)).into()),
     }
+}
+
+/// A form opened in a different tab before an organization switch must not
+/// create projects, issue credentials or add members in the new organization.
+pub async fn require_org(cx: &Cx, org: i64) -> Result<&LoggedInData> {
+    let user = require_user(cx).await?;
+    if user.org.id != org {
+        return Err(bad_request("Organization changed. Reload this page.").into());
+    }
+    Ok(user)
 }
 
 /// Where an anonymous visitor goes to sign in and come back to this page.
@@ -58,11 +81,7 @@ pub fn sign_in_url(cx: &Cx) -> String {
         .path_and_query()
         .map_or("/dashboard", |p| p.as_str());
     let here = percent_encoding::utf8_percent_encode(here, percent_encoding::NON_ALPHANUMERIC);
-    if crate::errors_data::demo_autologin() {
-        format!("/demo?next={here}")
-    } else {
-        format!("/login?redirect_url={here}")
-    }
+    format!("/login?redirect_url={here}")
 }
 
 /// Map an [`AppError`] onto the router error with the matching status.

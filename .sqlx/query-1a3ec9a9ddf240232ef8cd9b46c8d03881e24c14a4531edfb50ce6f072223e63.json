@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.slug FROM organization_invites i JOIN organizations o ON o.id=i.org_id\n        JOIN users u ON lower(u.email)=i.email WHERE i.hash=$1 AND u.id=$2 AND i.expires_at>now()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "slug",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "organizations",
+            "name": "slug"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1a3ec9a9ddf240232ef8cd9b46c8d03881e24c14a4531edfb50ce6f072223e63"
+}

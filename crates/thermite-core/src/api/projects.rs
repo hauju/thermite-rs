@@ -1,3 +1,4 @@
+use super::OrgId;
 use axum::Json;
 use axum::extract::State;
 use chrono::{DateTime, Utc};
@@ -21,7 +22,7 @@ pub struct ProjectSummary {
     /// or touches an issue, and issues survive retention.
     pub total_issues: i64,
     pub events_last_24h: i64,
-    /// Per-project alert routing; null falls back to the instance-wide configuration.
+    /// Per-project alert routing; only visible to owners and admins.
     pub alert_email: Option<String>,
     pub alert_webhook: Option<String>,
     /// Where this project's code lives. An agent triaging one of its issues gets this with the
@@ -53,19 +54,34 @@ struct Row {
     repo_url: Option<String>,
 }
 
-pub async fn list(State(state): State<ThermiteState>) -> AppResult<Json<Vec<ProjectSummary>>> {
-    Ok(Json(all(&state.db, &state.config).await?))
+/// Installed by the application only for admins and owners.
+#[derive(Clone, Copy)]
+pub struct ViewRouting;
+
+pub async fn list(
+    routing: Option<axum::Extension<ViewRouting>>,
+    axum::Extension(org): axum::Extension<OrgId>,
+    State(state): State<ThermiteState>,
+) -> AppResult<Json<Vec<ProjectSummary>>> {
+    Ok(Json(
+        all(&state.db, org, &state.config, routing.is_some()).await?,
+    ))
 }
 
 /// Shared with the MCP tool of the same name.
-pub async fn all(db: &PgPool, config: &Config) -> AppResult<Vec<ProjectSummary>> {
+pub async fn all(
+    db: &PgPool,
+    org: OrgId,
+    config: &Config,
+    routing: bool,
+) -> AppResult<Vec<ProjectSummary>> {
     let rows: Vec<Row> = sqlx::query_as(
         "select p.id,
                 p.slug,
                 p.name,
                 p.public_key,
-                p.alert_email,
-                p.alert_webhook,
+                case when $2 then p.alert_email end as alert_email,
+                case when $2 then p.alert_webhook end as alert_webhook,
                 p.repo_url,
                 coalesce(i.unresolved_issues, 0) as unresolved_issues,
                 coalesce(i.total_issues, 0)      as total_issues,
@@ -76,6 +92,7 @@ pub async fn all(db: &PgPool, config: &Config) -> AppResult<Vec<ProjectSummary>>
                        count(*) as total_issues,
                        count(*) filter (where status = 'unresolved') as unresolved_issues
                   from issues
+                 where project_id in (select id from projects where org_id = $1)
                  group by project_id
            ) i on i.project_id = p.id
            -- From the rollup, not from `events`: counting raw rows here was a full table scan.
@@ -83,10 +100,14 @@ pub async fn all(db: &PgPool, config: &Config) -> AppResult<Vec<ProjectSummary>>
                 select project_id, sum(count)::bigint as events_last_24h
                   from event_counts
                  where bucket >= date_trunc('hour', now()) - interval '23 hours'
+                   and project_id in (select id from projects where org_id = $1)
                  group by project_id
            ) e on e.project_id = p.id
+          where p.org_id = $1
           order by p.id",
     )
+    .bind(org.0)
+    .bind(routing)
     .fetch_all(db)
     .await?;
 
@@ -95,9 +116,10 @@ pub async fn all(db: &PgPool, config: &Config) -> AppResult<Vec<ProjectSummary>>
     let key_rows: Vec<(i64, String, String)> = sqlx::query_as(
         "select project_id, label, public_key
            from project_keys
-          where label is not null
+          where label is not null and project_id in (select id from projects where org_id = $1)
           order by id",
     )
+    .bind(org.0)
     .fetch_all(db)
     .await?;
 
@@ -137,6 +159,7 @@ pub type EventBounds = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 /// install; an issue that straddles `since` reports `since` as its first event.
 pub async fn event_bounds(
     db: &PgPool,
+    org: OrgId,
     slug: &str,
     since: Option<DateTime<Utc>>,
 ) -> AppResult<EventBounds> {
@@ -145,24 +168,15 @@ pub async fn event_bounds(
            from projects p
            left join issues i on i.project_id = p.id
                              and ($2::timestamptz is null or i.last_seen >= $2)
-          where p.slug = $1
+          where p.slug = $1 and p.org_id = $3
           group by p.id",
     )
     .bind(slug)
     .bind(since)
+    .bind(org.0)
     .fetch_optional(db)
     .await?;
 
     row.map(|(first, last)| (first.map(|f| since.map_or(f, |s| f.max(s))), last))
         .ok_or(AppError::NotFound)
-}
-
-/// The slug of a project by id, so a detail view can link back to its list.
-pub async fn slug_of(db: &PgPool, project_id: i64) -> AppResult<String> {
-    let row: Option<(String,)> = sqlx::query_as("select slug from projects where id = $1")
-        .bind(project_id)
-        .fetch_optional(db)
-        .await?;
-
-    row.map(|(slug,)| slug).ok_or(AppError::NotFound)
 }

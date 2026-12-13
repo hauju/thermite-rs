@@ -47,13 +47,13 @@ async fn late_parent_and_retries_preserve_cost_and_project_scoped_errors(db: PgP
         assert_eq!(body_json(response).await, json!({}));
     }
     assert!(
-        traces::recent(&db, "other", false, Some(5))
+        traces::recent(&db, common::ORG, "other", false, Some(5))
             .await
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        traces::get(&db, "other", ID).await,
+        traces::get(&db, common::ORG, "other", ID).await,
         Err(thermite_core::AppError::NotFound)
     ));
     assert_eq!(
@@ -77,7 +77,7 @@ async fn late_parent_and_retries_preserve_cost_and_project_scoped_errors(db: PgP
     )
     .await;
     assert_eq!(response.status(), 200);
-    let item = traces::get(&db, "crew", ID).await.unwrap();
+    let item = traces::get(&db, common::ORG, "crew", ID).await.unwrap();
     assert_eq!(item.issue_ids.len(), 1);
     assert_eq!(item.summary.spans, 2);
     assert_eq!(item.summary.name, "crew.delegate");
@@ -86,20 +86,23 @@ async fn late_parent_and_retries_preserve_cost_and_project_scoped_errors(db: PgP
     assert!(item.summary.failed);
     assert!(!serde_json::to_string(&item).unwrap().contains("private"));
     assert!(
-        traces::get(&db, "other", ID)
+        traces::get(&db, common::ORG, "other", ID)
             .await
             .unwrap()
             .issue_ids
             .is_empty()
     );
     assert!(
-        traces::recent(&db, "other", true, None)
+        traces::recent(&db, common::ORG, "other", true, None)
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        traces::recent(&db, "crew", true, None).await.unwrap().len(),
+        traces::recent(&db, common::ORG, "crew", true, None)
+            .await
+            .unwrap()
+            .len(),
         1
     );
     sqlx::query("update trace_spans set received_at=now()-interval '25 hours'")
@@ -107,7 +110,14 @@ async fn late_parent_and_retries_preserve_cost_and_project_scoped_errors(db: PgP
         .await
         .unwrap();
     assert_eq!(sweep(&db, &Policy::default()).await.unwrap().trace_spans, 1);
-    assert_eq!(traces::get(&db, "crew", ID).await.unwrap().spans.len(), 2);
+    assert_eq!(
+        traces::get(&db, common::ORG, "crew", ID)
+            .await
+            .unwrap()
+            .spans
+            .len(),
+        2
+    );
     sqlx::query("update trace_spans set received_at=now()-interval '8 days'")
         .execute(&db)
         .await
@@ -161,7 +171,7 @@ async fn bad_batches_store_nothing_and_trace_quota_cannot_starve_errors(db: PgPo
         429
     );
     assert!(
-        traces::recent(&db, "test", false, None)
+        traces::recent(&db, common::ORG, "test", false, None)
             .await
             .unwrap()
             .is_empty()
@@ -220,7 +230,11 @@ async fn project_budget_drops_a_whole_older_trace_even_when_event_cleanup_is_off
         0
     );
     assert_eq!(
-        traces::get(&db, "quiet", ID).await.unwrap().summary.spans,
+        traces::get(&db, common::ORG, "quiet", ID)
+            .await
+            .unwrap()
+            .summary
+            .spans,
         1
     );
 }
@@ -252,7 +266,9 @@ async fn protobuf_accepts_a_failed_span_with_a_dsn(db: PgPool) {
     let response = send(state(db.clone()), req).await;
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["content-type"], "application/x-protobuf");
-    let trace = traces::get(&db, "proto", &"ab".repeat(16)).await.unwrap();
+    let trace = traces::get(&db, common::ORG, "proto", &"ab".repeat(16))
+        .await
+        .unwrap();
     assert!(trace.summary.failed);
     assert_eq!(trace.summary.end_ns, 20);
 }
@@ -285,7 +301,10 @@ async fn empty_json_batches_and_null_parents_match_protobuf_defaults(db: PgPool)
         200
     );
     assert!(
-        traces::get(&db, "demo", ID).await.unwrap().spans[0]
+        traces::get(&db, common::ORG, "demo", ID)
+            .await
+            .unwrap()
+            .spans[0]
             .parent_id
             .is_none()
     );
@@ -303,7 +322,10 @@ async fn expired_successes_cannot_evict_recent_failures(db: PgPool) {
         50_000
     );
     assert_eq!(
-        traces::recent(&db, "demo", true, None).await.unwrap().len(),
+        traces::recent(&db, common::ORG, "demo", true, None)
+            .await
+            .unwrap()
+            .len(),
         1
     );
 }
@@ -383,12 +405,12 @@ async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgP
             200
         );
     }
-    let projects = overview::all(&db).await.unwrap();
+    let projects = overview::all(&db, common::ORG).await.unwrap();
     for row in &projects {
         assert_eq!(row.traces_last_24h, 3);
         assert_eq!(row.agent_runs_last_24h, 2);
     }
-    let report = agents::report(&db, "crew").await.unwrap();
+    let report = agents::report(&db, common::ORG, "crew").await.unwrap();
     assert_eq!(report.stats.runs, 2);
     assert_eq!(report.stats.runs_with_failed_spans, 1);
     assert_eq!(report.stats.p95_ns, Some(8_000_000));
@@ -406,7 +428,7 @@ async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgP
     assert_eq!(report.tools[0].failed, 1);
     assert_eq!(report.tools[0].slowest_trace_id, ID);
     assert_eq!(report.tools[0].p95_ns, 8_000_000);
-    let details = traces::get(&db, "crew", ID).await.unwrap();
+    let details = traces::get(&db, common::ORG, "crew", ID).await.unwrap();
     assert!(!serde_json::to_string(&details).unwrap().contains("private"));
     assert!(
         details
@@ -419,14 +441,21 @@ async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgP
         .execute(&db)
         .await
         .unwrap();
-    let projects = overview::all(&db).await.unwrap();
+    let projects = overview::all(&db, common::ORG).await.unwrap();
     assert_eq!(projects[0].traces_last_24h, 0);
     assert_eq!(projects[0].agent_runs_last_24h, 0);
     assert_eq!(projects[1].traces_last_24h, 3);
     assert_eq!(projects[1].agent_runs_last_24h, 2);
-    let empty = agents::report(&db, "crew").await.unwrap();
+    let empty = agents::report(&db, common::ORG, "crew").await.unwrap();
     assert_eq!(empty.stats.runs, 0);
     assert_eq!(empty.stats.cost_usd, None);
     assert!(empty.tools.is_empty() && empty.models.is_empty() && empty.expensive_runs.is_empty());
-    assert_eq!(agents::report(&db, "other").await.unwrap().stats.runs, 2);
+    assert_eq!(
+        agents::report(&db, common::ORG, "other")
+            .await
+            .unwrap()
+            .stats
+            .runs,
+        2
+    );
 }

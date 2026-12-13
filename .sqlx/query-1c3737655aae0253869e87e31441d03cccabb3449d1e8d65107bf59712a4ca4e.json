@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO oauth_client_approvals (user_id, client_id,org_id)\n         SELECT $1,$2,unnest($3::bigint[]) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c3737655aae0253869e87e31441d03cccabb3449d1e8d65107bf59712a4ca4e"
+}

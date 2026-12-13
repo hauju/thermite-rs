@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO organization_invites(org_id,email,role,hash,invited_by) VALUES ($1,$2,$3,$4,$5)\n        ON CONFLICT (org_id,email) DO UPDATE SET id=excluded.id, role=excluded.role,\n            hash=excluded.hash, expires_at=excluded.expires_at, invited_by=excluded.invited_by",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "84197593b387b7d58113b8fee422d8a75ef05aa155ddf4343d913c5bc588d068"
+}

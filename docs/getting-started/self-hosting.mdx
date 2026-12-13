@@ -115,9 +115,9 @@ sends it back.
 </Steps>
 
 <Note>
-**The first account owns everything.** Every account is a full operator over every project, which
-is why registration closes as soon as one user exists (with no allowlist configured). Sign in
-before you point anything else at the instance.
+Each account gets a personal organization. Create a team under **Settings → Organizations**
+and invite teammates by email. A sender who registered independently can invite new users
+even when self-registration is closed. [Learn how invitations work](/docs/guides/authentication).
 </Note>
 
 ## Behind a reverse proxy
@@ -193,8 +193,7 @@ on the [development setup page](/docs/getting-started/installation#environment-v
     - `SMTP_SECURITY` — `tls` (465), `starttls` (587) or `none`. Unset means `none` for
       localhost and `tls` everywhere else.
 
-    `SMTP_HOST` is the switch, and it buys two things: alert email, and a six-digit sign-in code
-    as an alternative way in. The code is enough on its own, so an instance may configure SMTP
+    `SMTP_HOST` enables invitation emails, alert emails and six-digit sign-in codes. The code is enough on its own, so an instance may configure SMTP
     and no admin credential at all. With neither, boot fails, naming what to set.
   </Accordion>
   <Accordion title="The marketing site">
@@ -248,15 +247,12 @@ docker compose exec -T postgres pg_dump -U thermite thermite | gzip > thermite-$
 
 ## Just want to look at it
 
-The repository carries `compose.demo.yaml`: a self-contained instance that signs any visitor in
-at `/demo` and keeps a demo project seeded and fed, so you reach a populated dashboard with no
-secrets to fill in and no account to create. It is bound to `127.0.0.1` and has no login at all —
-look at it, do not deploy it.
+The local demo runs on loopback with fixed secrets. Anyone can read the playground board
+without an account. Allow about two minutes for the first events to appear.
 
 ```bash
 docker compose -f compose.demo.yaml up -d
-open http://localhost:8080/demo
+open http://localhost:8080/projects/playground
 ```
 
-The same thing runs hosted at [demo.thermite.rs](https://demo.thermite.rs/demo) if you would
-rather not pull anything.
+For the hosted version, choose **See the live demo** on [thermite.rs](https://thermite.rs).

@@ -21,9 +21,9 @@ use crate::errors_data::{
 };
 use crate::models::AppError;
 use crate::models::errors::ProjectSummary;
-use crate::web::ctx::{FlashKind, WebResultExt, done, flash, require_user};
+use crate::web::ctx::{FlashKind, WebResultExt, done, flash, require_org, require_user};
 use crate::web::projects::dsn_row;
-use crate::web::ui::app_shell;
+use crate::web::ui::{app_shell, org_field};
 
 fn back(slug: &str) -> String {
     format!("/projects/{slug}/settings")
@@ -31,9 +31,11 @@ fn back(slug: &str) -> String {
 
 #[page]
 pub async fn settings(cx: &Cx) -> Result<impl View> {
-    require_user(cx).await?;
+    let user = require_user(cx).await?;
     let slug = project_slug(cx).to_string();
-    let project = get_project(Reader::User, slug).await.web()?;
+    let project = get_project(Reader::User(user.org.require_admin().web()?, true), slug)
+        .await
+        .web()?;
     Ok(view! {
         app_shell(
             title: format!("{} settings", project.name),
@@ -99,6 +101,7 @@ async fn general_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
         card(
             title: "General",
             <form method="post" action=(action) class="flex flex-wrap gap-2 items-end">
+                org_field()
                 <label class="flex flex-col flex-1 min-w-48">
                     <span class="text-xs mb-1">"Display name"</span>
                     <input
@@ -134,6 +137,7 @@ async fn repository_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View>
                 "Handed to an agent with the triage work, so it can open a pull request instead of stopping at a written diagnosis. Thermite only stores the link — it holds no credential for this repository and never calls it."
             </p>
             <form method="post" action=(action) class="flex flex-wrap gap-2 items-end">
+                org_field()
                 <label class="flex flex-col flex-1 min-w-48">
                     <span class="text-xs mb-1">"Repository URL"</span>
                     <input
@@ -149,7 +153,7 @@ async fn repository_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View>
     })
 }
 
-/// Where this project's alerts go, overriding the instance-wide recipients.
+/// Where this project's alerts go.
 #[component]
 async fn alert_routing_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let action = format!("/projects/{}/settings/alerts", project.slug);
@@ -157,9 +161,10 @@ async fn alert_routing_card(cx: &Cx, project: &ProjectSummary) -> Result<impl Vi
         card(
             title: "Alert routing",
             <p class="text-xs text-muted">
-                "Overrides the instance-wide recipients for this project. Blank falls back to them."
+                "Blank disables the channel. In the instance organization, blank uses the server default."
             </p>
             <form method="post" action=(action) class="flex flex-wrap gap-2 items-end">
+                org_field()
                 <label class="flex flex-col flex-1 min-w-48">
                     <span class="text-xs mb-1">
                         "Email recipients (comma-separated)"
@@ -167,7 +172,6 @@ async fn alert_routing_card(cx: &Cx, project: &ProjectSummary) -> Result<impl Vi
                     <input
                         name="alert_email"
                         class="input input-sm w-full"
-                        placeholder="blank = instance default"
                         value=(project.alert_email.as_deref().unwrap_or_default())
                     >
                 </label>
@@ -176,7 +180,6 @@ async fn alert_routing_card(cx: &Cx, project: &ProjectSummary) -> Result<impl Vi
                     <input
                         name="alert_webhook"
                         class="input input-sm w-full"
-                        placeholder="blank = instance default"
                         value=(project.alert_webhook.as_deref().unwrap_or_default())
                     >
                 </label>
@@ -219,6 +222,7 @@ async fn keys_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
                             </span>
                             dsn_row(dsn: &key.dsn)
                             <form method="post" action=(&revoke) class="shrink-0">
+                                org_field()
                                 <input type="hidden" name="label" value=(&key.label)>
                                 // Every one of these reads "Revoke"; without the label a screen
                                 // reader announces an undifferentiated list.
@@ -233,6 +237,7 @@ async fn keys_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
                         </div>
                     }
                     <form method="post" action=(add) class="flex gap-2">
+                        org_field()
                         <input
                             name="label"
                             class="input input-sm w-44"
@@ -263,6 +268,7 @@ async fn danger_zone(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
                 "Deletes the project with all its issues, events, monitors and keys, and its DSNs stop authenticating immediately. This cannot be undone."
             </p>
             <form method="post" action=(action) class="flex flex-wrap gap-2 items-end">
+                org_field()
                 <label class="flex flex-col flex-1 min-w-48">
                     <span class="text-xs mb-1">
                         "Type "
@@ -298,12 +304,14 @@ fn regex_literal(slug: &str) -> String {
 
 #[derive(Deserialize)]
 struct Name {
+    org: i64,
     name: String,
 }
 
 #[route(POST "./name")]
 async fn name(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
+    user.org.require_admin().web()?;
     let slug = project_slug(cx).to_string();
     let outcome = rename_project(user, slug.clone(), form.name.trim().to_string())
         .await
@@ -313,13 +321,15 @@ async fn name(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
 
 #[derive(Deserialize)]
 struct Repo {
+    org: i64,
     repo_url: String,
 }
 
 /// Blank clears it.
 #[route(POST "./repo")]
 async fn repo(cx: &Cx, Form(form): Form<Repo>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
+    user.org.require_admin().web()?;
     let slug = project_slug(cx).to_string();
     let outcome = set_repo_url(user, slug.clone(), form.repo_url.trim().to_string())
         .await
@@ -329,14 +339,16 @@ async fn repo(cx: &Cx, Form(form): Form<Repo>) -> Result<SeeOther> {
 
 #[derive(Deserialize)]
 struct Alerts {
+    org: i64,
     alert_email: String,
     alert_webhook: String,
 }
 
-/// Blank falls back to the instance-wide `THERMITE_ALERT_EMAIL` / `THERMITE_ALERT_WEBHOOK`.
+/// In the instance org blank falls back to `THERMITE_ALERT_EMAIL` / `THERMITE_ALERT_WEBHOOK`.
 #[route(POST "./alerts")]
 async fn alerts(cx: &Cx, Form(form): Form<Alerts>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
+    user.org.require_admin().web()?;
     let slug = project_slug(cx).to_string();
     let outcome = set_alert_routing(
         user,
@@ -351,12 +363,14 @@ async fn alerts(cx: &Cx, Form(form): Form<Alerts>) -> Result<SeeOther> {
 
 #[derive(Deserialize)]
 struct Label {
+    org: i64,
     label: String,
 }
 
 #[route(POST "./keys")]
 async fn add_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
+    user.org.require_admin().web()?;
     let slug = project_slug(cx).to_string();
     let outcome = create_project_key(user, slug.clone(), form.label.trim().to_string())
         .await
@@ -366,7 +380,8 @@ async fn add_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
 
 #[route(POST "./keys/revoke")]
 async fn revoke_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
+    user.org.require_admin().web()?;
     let slug = project_slug(cx).to_string();
     let outcome = delete_project_key(user, slug.clone(), form.label.clone())
         .await
@@ -376,13 +391,15 @@ async fn revoke_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
 
 #[derive(Deserialize)]
 struct Confirm {
+    org: i64,
     confirm: String,
 }
 
 #[route(POST "./delete")]
 async fn delete(cx: &Cx, Form(form): Form<Confirm>) -> Result<SeeOther> {
-    let user = require_user(cx).await?;
+    let user = require_org(cx, form.org).await?;
     let slug = project_slug(cx).to_string();
+    user.org.require_admin().web()?;
     if form.confirm != slug {
         let refused = Err(AppError::Validation(
             "Type the project's slug to delete it.".into(),

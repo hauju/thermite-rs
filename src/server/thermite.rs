@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Router};
 
 use crate::models::AppError;
-use crate::server::api_auth;
+use crate::server::api_auth::ApiAuth;
 use crate::server::security::{self, IpRateLimiter};
 use crate::server::state::AppState;
 
@@ -106,16 +106,37 @@ pub fn api_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(require_api_auth))
 }
 
+#[derive(serde::Deserialize)]
+struct Target {
+    organization: Option<String>,
+}
+
 /// Rejects anything without a valid `oat_` API key.
 ///
 /// Checked once at the edge rather than per handler, so a new route cannot be added unprotected by
 /// forgetting an extractor.
 async fn require_api_auth(
-    Extension(state): Extension<AppState>,
-    request: Request,
+    auth: ApiAuth,
+    path: axum::extract::MatchedPath,
+    axum::extract::Query(target): axum::extract::Query<Target>,
+    mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    api_auth::authenticate(&state, request.headers()).await?;
+    let org = auth
+        .act_in(target.organization.as_deref())
+        .map_err(AppError::Validation)?;
+    if path.as_str().starts_with("/api/v1/projects")
+        && !request.method().is_safe()
+        && !org.manages()
+    {
+        return Ok(StatusCode::FORBIDDEN.into_response());
+    }
+    if org.manages() {
+        request
+            .extensions_mut()
+            .insert(thermite_core::api::projects::ViewRouting);
+    }
+    request.extensions_mut().insert(org.scope());
     Ok(next.run(request).await)
 }
 

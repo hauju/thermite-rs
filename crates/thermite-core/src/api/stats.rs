@@ -2,6 +2,7 @@
 //!
 //! Everything here reads the `event_counts` rollup rather than scanning `events`.
 
+use super::OrgId;
 use std::collections::BTreeMap;
 
 use axum::Json;
@@ -123,26 +124,26 @@ pub struct Totals {
 }
 
 pub async fn project(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(slug): Path<String>,
     Query(query): Query<StatsQuery>,
 ) -> AppResult<Json<Stats>> {
     Ok(Json(
-        for_project(&state.db, &slug, query.window.as_deref()).await?,
+        for_project(&state.db, org, &slug, query.window.as_deref()).await?,
     ))
 }
 
 /// Shared with the MCP `project_stats` tool.
-pub async fn for_project(db: &PgPool, slug: &str, window: Option<&str>) -> AppResult<Stats> {
+pub async fn for_project(
+    db: &PgPool,
+    org: OrgId,
+    slug: &str,
+    window: Option<&str>,
+) -> AppResult<Stats> {
     let window = Window::parse(window)?;
 
-    let project_id: Option<(i64,)> = sqlx::query_as("select id from projects where slug = $1")
-        .bind(slug)
-        .fetch_optional(db)
-        .await?;
-    let Some((project_id,)) = project_id else {
-        return Err(AppError::NotFound);
-    };
+    let project_id = org.project(db, slug).await?;
 
     let series = series(db, project_id, window).await?;
     let totals = totals(db, project_id, &series).await?;

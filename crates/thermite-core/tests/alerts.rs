@@ -10,6 +10,14 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use thermite_core::alerts::{self, Channel};
 
+async fn alert_project(db: &PgPool) -> i64 {
+    sqlx::query(
+        "WITH account AS (INSERT INTO users(sub,email) VALUES ('operator','owner@example.test') RETURNING id)
+         INSERT INTO organization_members SELECT 1,id,'owner' FROM account",
+    ).execute(db).await.unwrap();
+    create_project(db, "demo", PUBLIC_KEY).await
+}
+
 async fn ingest(db: &PgPool, project_id: i64, mut event: Value) {
     event["environment"] = json!("production");
     event["release"] = json!("abc123");
@@ -44,7 +52,7 @@ async fn expire_holds(db: &PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_new_issue_is_claimed_exactly_once(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -87,7 +95,7 @@ async fn a_new_issue_is_claimed_exactly_once(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_expired_lease_re_offers_the_row(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -109,7 +117,7 @@ async fn an_expired_lease_re_offers_the_row(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_regression_is_offered_again(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -147,7 +155,7 @@ async fn a_regression_is_offered_again(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_agent_acking_its_triage_work_does_not_silence_the_alert(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -175,7 +183,7 @@ async fn an_agent_acking_its_triage_work_does_not_silence_the_alert(db: PgPool) 
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn enabling_alerting_late_does_not_flood_with_old_news(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     ingest(
         &db,
         project_id,
@@ -203,7 +211,7 @@ async fn enabling_alerting_late_does_not_flood_with_old_news(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_outage_longer_than_a_day_loses_nothing(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -228,7 +236,7 @@ async fn an_outage_longer_than_a_day_loses_nothing(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn failures_back_off_and_eventually_dead_letter(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -260,7 +268,7 @@ async fn failures_back_off_and_eventually_dead_letter(db: PgPool) {
 /// what already got through still marked.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_dead_letter_is_listed_and_a_retry_requeues_it(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -274,7 +282,7 @@ async fn a_dead_letter_is_listed_and_a_retry_requeues_it(db: PgPool) {
         .unwrap();
     assert!(alerts::record_failure(&db, alert_id, 1).await.unwrap());
 
-    let dead = alerts::dead_lettered(&db).await.unwrap();
+    let dead = alerts::dead_lettered(&db, common::ORG).await.unwrap();
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0].id, alert_id);
     assert_eq!(dead[0].project_slug, "demo");
@@ -282,8 +290,13 @@ async fn a_dead_letter_is_listed_and_a_retry_requeues_it(db: PgPool) {
     assert_eq!(dead[0].attempts, 1);
     assert!(dead[0].email_done && !dead[0].webhook_done);
 
-    assert!(alerts::retry(&db, alert_id).await.unwrap());
-    assert!(alerts::dead_lettered(&db).await.unwrap().is_empty());
+    assert!(alerts::retry(&db, common::ORG, alert_id).await.unwrap());
+    assert!(
+        alerts::dead_lettered(&db, common::ORG)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let again = alerts::claim(&db, 50, true).await.unwrap();
     assert_eq!(
         again.len(),
@@ -296,12 +309,12 @@ async fn a_dead_letter_is_listed_and_a_retry_requeues_it(db: PgPool) {
     );
 
     // Nothing dead-lettered under that id any more: a second retry is a no-op, and says so.
-    assert!(!alerts::retry(&db, alert_id).await.unwrap());
+    assert!(!alerts::retry(&db, common::ORG, alert_id).await.unwrap());
 }
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn channel_success_survives_into_the_retry(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -326,7 +339,7 @@ async fn channel_success_survives_into_the_retry(db: PgPool) {
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn without_a_global_channel_only_projects_with_routing_are_claimed(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,
@@ -355,7 +368,7 @@ async fn without_a_global_channel_only_projects_with_routing_are_claimed(db: PgP
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn the_floor_rides_along_until_any_channel_is_configured(db: PgPool) {
-    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let project_id = alert_project(&db).await;
     alerts::ensure_backlog_floor(&db).await.unwrap();
     ingest(
         &db,

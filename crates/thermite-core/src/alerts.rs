@@ -35,6 +35,7 @@ const LEASE_MINUTES: i64 = 5;
 /// Everything an alert message needs, joined in one query.
 #[derive(Debug, sqlx::FromRow)]
 pub struct Alert {
+    pub org_id: i64,
     pub id: i64,
     /// `new_issue` or `regression`.
     pub kind: String,
@@ -55,7 +56,7 @@ pub struct Alert {
     pub webhook_done: bool,
 
     /// Per-project routing overrides. Set, they replace the instance-wide recipients for this
-    /// alert; null falls back to the global configuration.
+    /// alert. Only the instance org can fall back to global configuration.
     pub project_alert_email: Option<String>,
     pub project_alert_webhook: Option<String>,
 }
@@ -124,14 +125,15 @@ pub async fn claim(db: &PgPool, limit: i64, globally_configured: bool) -> AppRes
                        and (n.alert_next_attempt_at is null or n.alert_next_attempt_at <= now())
                        and n.created_at >= coalesce(
                                (select backlog_floor from alert_state), 'infinity')
-                       and ($3 or p.alert_email is not null or p.alert_webhook is not null)
+                       and exists (select from organization_members where org_id = p.org_id)
+                       and (($3 and p.org_id = 1) or p.alert_email is not null or p.alert_webhook is not null)
                      order by n.created_at
                      limit $1
                      for update of n skip locked
               )
               returning *
          )
-         select n.id, n.kind, n.created_at,
+         select p.org_id, n.id, n.kind, n.created_at,
                 i.id as issue_id, p.slug as project_slug,
                 i.title, i.culprit, i.level, i.times_seen,
                 (select e.release     from events e where e.issue_id = i.id
@@ -203,8 +205,8 @@ pub async fn record_failure(db: &PgPool, id: i64, max_attempts: i32) -> AppResul
     Ok(failed)
 }
 
-/// An alert delivery gave up on. Nobody was told, and no alert can say so — which is why the
-/// dashboard shows these and lets a person put them back in the queue.
+/// An alert that exhausted retries on at least one channel. The dashboard
+/// lets a person requeue it without repeating successful deliveries.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct DeadLetter {
     pub id: i64,
@@ -223,7 +225,7 @@ pub struct DeadLetter {
 }
 
 /// Every dead-lettered alert, most recent failure first.
-pub async fn dead_lettered(db: &PgPool) -> AppResult<Vec<DeadLetter>> {
+pub async fn dead_lettered(db: &PgPool, org: crate::api::OrgId) -> AppResult<Vec<DeadLetter>> {
     let rows: Vec<DeadLetter> = sqlx::query_as(
         "select n.id, n.kind, n.issue_id,
                 p.slug as project_slug, p.name as project_name,
@@ -235,11 +237,12 @@ pub async fn dead_lettered(db: &PgPool) -> AppResult<Vec<DeadLetter>> {
            from notifications n
            join issues i on i.id = n.issue_id
            join projects p on p.id = n.project_id
-          where n.alert_failed_at is not null
+          where p.org_id = $1 and n.alert_failed_at is not null
             and n.alerted_at is null
           order by n.alert_failed_at desc
           limit 100",
     )
+    .bind(org.0)
     .fetch_all(db)
     .await?;
     Ok(rows)
@@ -248,18 +251,19 @@ pub async fn dead_lettered(db: &PgPool) -> AppResult<Vec<DeadLetter>> {
 /// Puts a dead-lettered alert back in the queue with a fresh attempt budget. Channels that
 /// already succeeded stay marked, so the retry sends only what never arrived. Returns whether
 /// there was a dead-lettered row to reset.
-pub async fn retry(db: &PgPool, id: i64) -> AppResult<bool> {
+pub async fn retry(db: &PgPool, org: crate::api::OrgId, id: i64) -> AppResult<bool> {
     let reset = sqlx::query(
         "update notifications
             set alert_failed_at = null,
                 alert_attempts = 0,
                 alert_next_attempt_at = null,
                 alert_lease_until = null
-          where id = $1
+          where id = $1 and project_id in (select id from projects where org_id = $2)
             and alert_failed_at is not null
             and alerted_at is null",
     )
     .bind(id)
+    .bind(org.0)
     .execute(db)
     .await?
     .rows_affected();

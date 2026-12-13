@@ -357,7 +357,7 @@ mod tests {
     /// the project row.
     async fn create_demo_project(pool: &sqlx::PgPool) -> i64 {
         let id: i64 = sqlx::query_scalar(
-            "insert into projects (slug, name, public_key) values ($1, $1, $2) returning id",
+            "insert into projects (org_id, slug, name, public_key) values (1, $1, $1, $2) returning id",
         )
         .bind("demo")
         .bind(KEY)

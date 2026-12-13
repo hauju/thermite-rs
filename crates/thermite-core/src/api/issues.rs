@@ -1,3 +1,4 @@
+use super::OrgId;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use chrono::{DateTime, Utc};
@@ -226,6 +227,7 @@ impl From<EventRow> for EventDetail {
 }
 
 pub async fn list(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(slug): Path<String>,
     Query(query): Query<IssueListQuery>,
@@ -233,6 +235,7 @@ pub async fn list(
     Ok(Json(
         for_project(
             &state.db,
+            org,
             &slug,
             query.status.as_deref(),
             query.q.as_deref(),
@@ -250,6 +253,7 @@ pub async fn list(
 #[allow(clippy::too_many_arguments)]
 pub async fn for_project(
     db: &PgPool,
+    org: OrgId,
     slug: &str,
     status: Option<&str>,
     query: Option<&str>,
@@ -274,13 +278,7 @@ pub async fn for_project(
     let environment = environment.map(|v| ("environment".to_string(), v.to_string()));
     let tag = tag.map(parse_tag).transpose()?;
 
-    let project_id: Option<(i64,)> = sqlx::query_as("select id from projects where slug = $1")
-        .bind(slug)
-        .fetch_optional(db)
-        .await?;
-    let Some((project_id,)) = project_id else {
-        return Err(AppError::NotFound);
-    };
+    let project_id = org.project(db, slug).await?;
 
     let issues: Vec<IssueSummary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {ISSUE_COLUMNS}
@@ -381,6 +379,7 @@ pub struct StatusUpdate {
 /// reopened and queued as a regression. `in_next_release` narrows what counts as "again" to
 /// releases newer than the newest one seen so far; ignoring is the one that always sticks.
 pub async fn set_status(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(id): Path<i64>,
     Json(body): Json<StatusUpdate>,
@@ -388,6 +387,7 @@ pub async fn set_status(
     Ok(Json(
         update_status(
             &state.db,
+            org,
             id,
             &body.status,
             body.in_next_release,
@@ -401,6 +401,7 @@ pub async fn set_status(
 /// the REST layer cannot know, so it says `api`.
 pub async fn update_status(
     db: &PgPool,
+    org: OrgId,
     id: i64,
     status: &str,
     in_next_release: bool,
@@ -419,6 +420,18 @@ pub async fn update_status(
         ));
     }
 
+    // The change and its history line commit together: a status without the line that says who
+    // set it, or the reverse, would be a history that lies.
+    let mut tx = db.begin().await?;
+    let before: Option<String> =
+        sqlx::query_scalar("select status from issues where id = $1 and project_id in (select id from projects where org_id = $2) for update")
+            .bind(id).bind(org.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(before) = before else {
+        return Err(AppError::NotFound);
+    };
+
     // "Until the next release" anchors on the newest release seen so far. Without any release
     // there is nothing to anchor on — refusing beats a resolve that silently behaves like a
     // plain one.
@@ -432,7 +445,7 @@ pub async fn update_status(
               limit 1",
         )
         .bind(id)
-        .fetch_optional(db)
+        .fetch_optional(&mut *tx)
         .await?;
 
         match latest {
@@ -445,18 +458,6 @@ pub async fn update_status(
         }
     } else {
         None
-    };
-
-    // The change and its history line commit together: a status without the line that says who
-    // set it, or the reverse, would be a history that lies.
-    let mut tx = db.begin().await?;
-    let before: Option<String> =
-        sqlx::query_scalar("select status from issues where id = $1 for update")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(before) = before else {
-        return Err(AppError::NotFound);
     };
 
     let issue: IssueSummary = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -494,18 +495,19 @@ pub async fn update_status(
 }
 
 pub async fn detail(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(id): Path<i64>,
 ) -> AppResult<Json<IssueDetail>> {
-    Ok(Json(detail_of(&state.db, id).await?))
+    Ok(Json(detail_of(&state.db, org, id).await?))
 }
 
 /// Shared with the MCP `get_issue` tool.
-pub async fn detail_of(db: &PgPool, id: i64) -> AppResult<IssueDetail> {
+pub async fn detail_of(db: &PgPool, org: OrgId, id: i64) -> AppResult<IssueDetail> {
     let issue: Option<IssueSummary> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select {ISSUE_COLUMNS} from issues where id = $1"
+        "select {ISSUE_COLUMNS} from issues where id = $1 and project_id in (select id from projects where org_id = $2)"
     )))
-    .bind(id)
+    .bind(id).bind(org.0)
     .fetch_optional(db)
     .await?;
 
@@ -582,10 +584,12 @@ pub struct EventListQuery {
 }
 
 pub async fn events(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(id): Path<i64>,
     Query(query): Query<EventListQuery>,
 ) -> AppResult<Json<Vec<EventDetail>>> {
+    project_slug_of_issue(&state.db, org, id).await?;
     let rows: Vec<EventRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select {EVENT_COLUMNS}
            from events
@@ -604,11 +608,11 @@ pub async fn events(
 
 /// The project an issue belongs to, for a caller holding only the issue id that must decide
 /// access before reading anything else.
-pub async fn project_slug_of_issue(db: &PgPool, issue_id: i64) -> AppResult<String> {
+pub async fn project_slug_of_issue(db: &PgPool, org: OrgId, issue_id: i64) -> AppResult<String> {
     let row: Option<(String,)> = sqlx::query_as(
-        "select p.slug from issues i join projects p on p.id = i.project_id where i.id = $1",
+        "select p.slug from issues i join projects p on p.id = i.project_id where i.id = $1 and p.org_id = $2",
     )
-    .bind(issue_id)
+    .bind(issue_id).bind(org.0)
     .fetch_optional(db)
     .await?;
     row.map(|(slug,)| slug).ok_or(AppError::NotFound)
@@ -647,21 +651,22 @@ pub async fn event_refs(
 
 /// Looks an event up by the id the SDK assigned it, which is what appears in application logs.
 pub async fn event(
+    axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
     Path(event_id): Path<String>,
 ) -> AppResult<Json<EventDetail>> {
-    Ok(Json(event_by_id(&state.db, &event_id).await?))
+    Ok(Json(event_by_id(&state.db, org, &event_id).await?))
 }
 
 /// Shared with the MCP `get_event` tool.
-pub async fn event_by_id(db: &PgPool, event_id: &str) -> AppResult<EventDetail> {
+pub async fn event_by_id(db: &PgPool, org: OrgId, event_id: &str) -> AppResult<EventDetail> {
     let parsed = Uuid::parse_str(event_id)
         .map_err(|_| AppError::BadRequest(format!("{event_id:?} is not a valid event id")))?;
 
     let row: Option<EventRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "select {EVENT_COLUMNS} from events where event_id = $1 order by id desc limit 1"
+        "select {EVENT_COLUMNS} from events where event_id = $1 and project_id in (select id from projects where org_id = $2) order by id desc limit 1"
     )))
-    .bind(parsed)
+    .bind(parsed).bind(org.0)
     .fetch_optional(db)
     .await?;
 

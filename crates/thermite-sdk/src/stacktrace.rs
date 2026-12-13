@@ -82,6 +82,8 @@ fn trim_own_frames(frames: &mut Vec<Frame>) {
             .function
             .as_deref()
             .is_some_and(|function| function.starts_with("thermite_sdk"))
+            // macOS may report only "capture" with the SDK source path.
+            || frame.filename.as_deref().is_some_and(|path| path.ends_with("thermite-sdk/src/stacktrace.rs"))
     });
 
     if let Some(index) = own {

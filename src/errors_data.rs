@@ -14,6 +14,7 @@ use crate::models::errors::{
 };
 use crate::models::user::LoggedInData;
 use crate::server::state::AppState;
+use thermite_core::api::OrgId;
 
 /// Maps a `thermite-core` error onto the application's, so a bad slug reads as a validation
 /// failure rather than a server fault.
@@ -32,28 +33,37 @@ fn thermite() -> &'static thermite_core::ThermiteState {
     &AppState::global().thermite
 }
 
-/// Who is asking. A signed-in user reads everything; a visitor reads only the demo project,
-/// when one is configured (`THERMITE_DEMO_PROJECT`). Writes always need a session.
+/// A user is restricted to their selected membership. Visitors are further
+/// restricted to the configured demo slug, even within its organization.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reader {
-    User,
-    Anonymous,
+    User(OrgId, bool),
+    Visitor,
 }
 
 impl Reader {
-    pub fn of(user: Option<&LoggedInData>) -> Self {
-        if user.is_some() {
-            Reader::User
-        } else {
-            Reader::Anonymous
+    pub fn signed_in(self) -> bool {
+        matches!(self, Self::User(..))
+    }
+
+    /// A signed-in visitor from another organization has the same read-only
+    /// access to the configured demo as a signed-out visitor.
+    pub fn can_visit_demo(self) -> bool {
+        matches!(self, Self::User(org, _) if org != OrgId(1))
+            && AppState::global().config.demo_project.is_some()
+    }
+
+    fn scope(self) -> Result<OrgId, AppError> {
+        match self {
+            Self::User(org, _) => Ok(org),
+            Self::Visitor if AppState::global().config.demo_project.is_some() => Ok(OrgId(1)),
+            Self::Visitor => Err(AppError::Unauthorized),
         }
     }
 }
 
-/// The rule itself, kept pure so it can be tested: anonymous reads reach exactly the configured
-/// demo project and nothing else.
 fn readable(reader: Reader, demo: Option<&str>, slug: &str) -> bool {
-    reader == Reader::User || demo == Some(slug)
+    reader.signed_in() || demo == Some(slug)
 }
 
 fn allow_read(reader: Reader, slug: &str) -> Result<(), AppError> {
@@ -83,12 +93,6 @@ pub fn demo_link() -> Option<String> {
     })
 }
 
-/// Whether this instance signs visitors in by itself (`GET /demo`), so the shell and the login
-/// page send an anonymous visitor there instead of to the identity provider.
-pub fn demo_autologin() -> bool {
-    AppState::global().config.demo_autologin
-}
-
 /// Whether this instance serves the marketing site, so the pages that would link to the
 /// landing page, pricing or the legal pages only do so where those exist. The router already
 /// answers those paths itself (`server::router::site_route`); this is the same fact, for the
@@ -98,36 +102,36 @@ pub fn site_enabled() -> bool {
 }
 
 /// Every project with its attention flags, for the dashboard landing page.
-pub async fn project_overview(_user: &LoggedInData) -> Result<Vec<ProjectOverviewRow>, AppError> {
+pub async fn project_overview(user: &LoggedInData) -> Result<Vec<ProjectOverviewRow>, AppError> {
     let state = thermite();
-    let overview = thermite_core::api::overview::all(&state.db)
+    let overview = thermite_core::api::overview::all(&state.db, user.org.scope())
         .await
         .map_err(app_error)?;
     Ok(overview.into_iter().map(ProjectOverviewRow::from).collect())
 }
 
 /// What appeared or came back in the last 24 hours, across every project.
-pub async fn recent_issues(_user: &LoggedInData) -> Result<Vec<FeedRow>, AppError> {
+pub async fn recent_issues(user: &LoggedInData) -> Result<Vec<FeedRow>, AppError> {
     let state = thermite();
-    let items = thermite_core::api::overview::recent(&state.db, 20)
+    let items = thermite_core::api::overview::recent(&state.db, user.org.scope(), 20)
         .await
         .map_err(app_error)?;
     Ok(items.into_iter().map(FeedRow::from).collect())
 }
 
 /// Alerts delivery gave up on, most recent first.
-pub async fn dead_letters(_user: &LoggedInData) -> Result<Vec<DeadLetterRow>, AppError> {
+pub async fn dead_letters(user: &LoggedInData) -> Result<Vec<DeadLetterRow>, AppError> {
     let state = thermite();
-    let rows = thermite_core::alerts::dead_lettered(&state.db)
+    let rows = thermite_core::alerts::dead_lettered(&state.db, user.org.scope())
         .await
         .map_err(app_error)?;
     Ok(rows.into_iter().map(DeadLetterRow::from).collect())
 }
 
 /// Puts a dead-lettered alert back in the queue. `false` when there was nothing to retry.
-pub async fn retry_alert(_user: &LoggedInData, id: i64) -> Result<bool, AppError> {
+pub async fn retry_alert(user: &LoggedInData, id: i64) -> Result<bool, AppError> {
     let state = thermite();
-    thermite_core::alerts::retry(&state.db, id)
+    thermite_core::alerts::retry(&state.db, user.org.scope(), id)
         .await
         .map_err(app_error)
 }
@@ -137,16 +141,21 @@ pub async fn retry_alert(_user: &LoggedInData, id: i64) -> Result<bool, AppError
 pub async fn get_project(reader: Reader, slug: String) -> Result<ProjectSummary, AppError> {
     let state = thermite();
     allow_read(reader, &slug)?;
-    let projects = thermite_core::api::projects::all(&state.db, &state.config)
-        .await
-        .map_err(app_error)?;
+    let projects = thermite_core::api::projects::all(
+        &state.db,
+        reader.scope()?,
+        &state.config,
+        matches!(reader, Reader::User(_, true)),
+    )
+    .await
+    .map_err(app_error)?;
     let mut project = projects
         .into_iter()
         .find(|p| p.slug == slug)
         .map(ProjectSummary::from)
         .ok_or(AppError::NotFound)?;
     // A visitor gets the board, not the credential to write into it or where its alerts go.
-    if reader == Reader::Anonymous {
+    if !reader.signed_in() {
         project.dsn = String::new();
         project.keys.clear();
         project.alert_email = None;
@@ -155,16 +164,21 @@ pub async fn get_project(reader: Reader, slug: String) -> Result<ProjectSummary,
     Ok(project)
 }
 
-pub async fn list_projects(_user: &LoggedInData) -> Result<Vec<ProjectSummary>, AppError> {
+pub async fn list_projects(user: &LoggedInData) -> Result<Vec<ProjectSummary>, AppError> {
     let state = thermite();
-    let projects = thermite_core::api::projects::all(&state.db, &state.config)
-        .await
-        .map_err(app_error)?;
+    let projects = thermite_core::api::projects::all(
+        &state.db,
+        user.org.scope(),
+        &state.config,
+        user.org.manages(),
+    )
+    .await
+    .map_err(app_error)?;
     Ok(projects.into_iter().map(ProjectSummary::from).collect())
 }
 
 pub async fn create_project(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: String,
     name: String,
 ) -> Result<ProjectSummary, AppError> {
@@ -173,6 +187,7 @@ pub async fn create_project(
 
     let created = thermite_core::api::admin::create_project(
         &state.db,
+        user.org.require_admin()?,
         &state.config,
         &thermite_core::api::admin::NewProject {
             slug,
@@ -201,16 +216,21 @@ pub async fn create_project(
 /// Events sent through it share the project's issue stream and carry
 /// `component: <label>` as a filterable tag.
 pub async fn create_project_key(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: String,
     label: String,
 ) -> Result<crate::models::errors::ProjectKey, AppError> {
     let state = thermite();
 
-    let created =
-        thermite_core::api::admin::create_project_key(&state.db, &state.config, &slug, &label)
-            .await
-            .map_err(app_error)?;
+    let created = thermite_core::api::admin::create_project_key(
+        &state.db,
+        user.org.require_admin()?,
+        &state.config,
+        &slug,
+        &label,
+    )
+    .await
+    .map_err(app_error)?;
 
     Ok(crate::models::errors::ProjectKey {
         label: created.label,
@@ -220,7 +240,7 @@ pub async fn create_project_key(
 
 /// Set or clear the repository a triaging agent opens its pull request against. Blank clears it.
 pub async fn set_repo_url(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: String,
     repo_url: String,
 ) -> Result<(), AppError> {
@@ -228,6 +248,7 @@ pub async fn set_repo_url(
 
     thermite_core::api::admin::set_repo_url(
         &state.db,
+        user.org.require_admin()?,
         &slug,
         &thermite_core::api::admin::RepoSettings {
             repo_url: Some(repo_url),
@@ -242,7 +263,7 @@ pub async fn set_repo_url(
 /// Set or clear where this project's alerts are delivered. Blank falls back to the instance-wide
 /// `THERMITE_ALERT_EMAIL` / `THERMITE_ALERT_WEBHOOK`.
 pub async fn set_alert_routing(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: String,
     alert_email: String,
     alert_webhook: String,
@@ -251,6 +272,7 @@ pub async fn set_alert_routing(
 
     thermite_core::api::admin::set_alert_routing(
         &state.db,
+        user.org.require_admin()?,
         &slug,
         &thermite_core::api::admin::AlertRouting {
             alert_email: Some(alert_email),
@@ -265,12 +287,12 @@ pub async fn set_alert_routing(
 
 /// Change a project's display name. The slug is fixed — it lives in every configured DSN.
 pub async fn rename_project(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: String,
     name: String,
 ) -> Result<(), AppError> {
     let state = thermite();
-    thermite_core::api::admin::rename_project(&state.db, &slug, &name)
+    thermite_core::api::admin::rename_project(&state.db, user.org.require_admin()?, &slug, &name)
         .await
         .map_err(app_error)?;
     Ok(())
@@ -278,9 +300,9 @@ pub async fn rename_project(
 
 /// Delete a project and everything under it: issues, events, rollups, monitors, keys.
 /// Irreversible; its DSNs stop authenticating immediately.
-pub async fn delete_project(_user: &LoggedInData, slug: String) -> Result<(), AppError> {
+pub async fn delete_project(user: &LoggedInData, slug: String) -> Result<(), AppError> {
     let state = thermite();
-    thermite_core::api::admin::delete_project(&state.db, &slug)
+    thermite_core::api::admin::delete_project(&state.db, user.org.require_admin()?, &slug)
         .await
         .map_err(app_error)?;
     Ok(())
@@ -288,14 +310,19 @@ pub async fn delete_project(_user: &LoggedInData, slug: String) -> Result<(), Ap
 
 /// Revoke a labeled component DSN. The default (unlabeled) key cannot be revoked here.
 pub async fn delete_project_key(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: String,
     label: String,
 ) -> Result<(), AppError> {
     let state = thermite();
-    thermite_core::api::admin::delete_project_key(&state.db, &slug, &label)
-        .await
-        .map_err(app_error)?;
+    thermite_core::api::admin::delete_project_key(
+        &state.db,
+        user.org.require_admin()?,
+        &slug,
+        &label,
+    )
+    .await
+    .map_err(app_error)?;
     Ok(())
 }
 
@@ -311,6 +338,7 @@ pub async fn list_issues(reader: Reader, query: IssueQuery) -> Result<Vec<IssueR
         .or_else(|| query.component.map(|c| format!("component:{c}")));
     let issues = thermite_core::api::issues::for_project(
         &state.db,
+        reader.scope()?,
         &query.project,
         query.status.as_deref(),
         query.query.as_deref(),
@@ -343,9 +371,10 @@ pub async fn list_issues(reader: Reader, query: IssueQuery) -> Result<Vec<IssueR
 pub async fn environments(reader: Reader, project: String) -> Result<Vec<String>, AppError> {
     let state = thermite();
     allow_read(reader, &project)?;
-    let values = thermite_core::api::tags::values_of(&state.db, &project, "environment")
-        .await
-        .map_err(app_error)?;
+    let values =
+        thermite_core::api::tags::values_of(&state.db, reader.scope()?, &project, "environment")
+            .await
+            .map_err(app_error)?;
     Ok(values.into_iter().map(|v| v.value).collect())
 }
 
@@ -354,9 +383,10 @@ pub async fn environments(reader: Reader, project: String) -> Result<Vec<String>
 pub async fn components(reader: Reader, project: String) -> Result<Vec<String>, AppError> {
     let state = thermite();
     allow_read(reader, &project)?;
-    let values = thermite_core::api::tags::values_of(&state.db, &project, "component")
-        .await
-        .map_err(app_error)?;
+    let values =
+        thermite_core::api::tags::values_of(&state.db, reader.scope()?, &project, "component")
+            .await
+            .map_err(app_error)?;
     Ok(values.into_iter().map(|v| v.value).collect())
 }
 
@@ -364,7 +394,7 @@ pub async fn components(reader: Reader, project: String) -> Result<Vec<String>, 
 pub async fn list_monitors(reader: Reader, project: String) -> Result<Vec<MonitorRow>, AppError> {
     let state = thermite();
     allow_read(reader, &project)?;
-    let monitors = thermite_core::api::monitors::of_project(&state.db, &project)
+    let monitors = thermite_core::api::monitors::of_project(&state.db, reader.scope()?, &project)
         .await
         .map_err(app_error)?;
     Ok(monitors.into_iter().map(MonitorRow::from).collect())
@@ -377,9 +407,10 @@ pub async fn project_stats(
 ) -> Result<ProjectStats, AppError> {
     let state = thermite();
     allow_read(reader, &project)?;
-    let stats = thermite_core::api::stats::for_project(&state.db, &project, Some(&window))
-        .await
-        .map_err(app_error)?;
+    let stats =
+        thermite_core::api::stats::for_project(&state.db, reader.scope()?, &project, Some(&window))
+            .await
+            .map_err(app_error)?;
     Ok(stats.into())
 }
 
@@ -392,10 +423,15 @@ pub async fn release_health(
 ) -> Result<Vec<ReleaseHealthRow>, AppError> {
     let state = thermite();
     allow_read(reader, &project)?;
-    let releases =
-        thermite_core::api::releases::for_project(&state.db, &project, Some(&window), Some(5))
-            .await
-            .map_err(app_error)?;
+    let releases = thermite_core::api::releases::for_project(
+        &state.db,
+        reader.scope()?,
+        &project,
+        Some(&window),
+        Some(5),
+    )
+    .await
+    .map_err(app_error)?;
 
     Ok(releases
         .releases
@@ -404,51 +440,55 @@ pub async fn release_health(
         .collect())
 }
 
-pub async fn trace_endpoint(_user: &LoggedInData, slug: &str) -> Result<String, AppError> {
-    let project = get_project(Reader::User, slug.to_string()).await?;
+pub async fn trace_endpoint(user: &LoggedInData, slug: &str) -> Result<String, AppError> {
+    let project = get_project(
+        Reader::User(user.org.scope(), user.org.manages()),
+        slug.to_string(),
+    )
+    .await?;
     let base = thermite().config.base_url.trim_end_matches('/');
     Ok(format!("{base}/api/{}/otlp/v1/traces", project.id))
 }
 
 pub async fn agent_report(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: &str,
 ) -> Result<thermite_core::api::agents::Report, AppError> {
-    thermite_core::api::agents::report(&thermite().db, slug)
+    thermite_core::api::agents::report(&thermite().db, user.org.scope(), slug)
         .await
         .map_err(app_error)
 }
 
 pub async fn recent_traces(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: &str,
     failed: bool,
     limit: Option<i64>,
 ) -> Result<Vec<thermite_core::api::traces::Summary>, AppError> {
-    thermite_core::api::traces::recent(&thermite().db, slug, failed, limit)
+    thermite_core::api::traces::recent(&thermite().db, user.org.scope(), slug, failed, limit)
         .await
         .map_err(app_error)
 }
 
 pub async fn get_trace(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     slug: &str,
     id: &str,
 ) -> Result<thermite_core::api::traces::Trace, AppError> {
-    thermite_core::api::traces::get(&thermite().db, slug, id)
+    thermite_core::api::traces::get(&thermite().db, user.org.scope(), slug, id)
         .await
         .map_err(app_error)
 }
 
 pub async fn issue_detail(reader: Reader, id: i64) -> Result<IssueDetail, AppError> {
     let state = thermite();
-    let detail = thermite_core::api::issues::detail_of(&state.db, id)
-        .await
-        .map_err(app_error)?;
-    let slug = thermite_core::api::projects::slug_of(&state.db, detail.issue.project_id)
+    let slug = thermite_core::api::issues::project_slug_of_issue(&state.db, reader.scope()?, id)
         .await
         .map_err(app_error)?;
     allow_read(reader, &slug)?;
+    let detail = thermite_core::api::issues::detail_of(&state.db, reader.scope()?, id)
+        .await
+        .map_err(app_error)?;
     let now = chrono::Utc::now();
 
     Ok(IssueDetail {
@@ -477,7 +517,7 @@ pub async fn issue_detail(reader: Reader, id: i64) -> Result<IssueDetail, AppErr
 /// The issue's retained events, newest first, for stepping through them on the issue page.
 pub async fn issue_events(reader: Reader, id: i64) -> Result<Vec<EventRef>, AppError> {
     let state = thermite();
-    let slug = thermite_core::api::issues::project_slug_of_issue(&state.db, id)
+    let slug = thermite_core::api::issues::project_slug_of_issue(&state.db, reader.scope()?, id)
         .await
         .map_err(app_error)?;
     allow_read(reader, &slug)?;
@@ -490,12 +530,16 @@ pub async fn issue_events(reader: Reader, id: i64) -> Result<Vec<EventRef>, AppE
 /// One event in full, by the id the SDK assigned it.
 pub async fn event_detail(reader: Reader, event_id: String) -> Result<EventDetail, AppError> {
     let state = thermite();
-    let event = thermite_core::api::issues::event_by_id(&state.db, &event_id)
+    let event = thermite_core::api::issues::event_by_id(&state.db, reader.scope()?, &event_id)
         .await
         .map_err(app_error)?;
-    let slug = thermite_core::api::issues::project_slug_of_issue(&state.db, event.issue_id)
-        .await
-        .map_err(app_error)?;
+    let slug = thermite_core::api::issues::project_slug_of_issue(
+        &state.db,
+        reader.scope()?,
+        event.issue_id,
+    )
+    .await
+    .map_err(app_error)?;
     allow_read(reader, &slug)?;
     Ok(event.into())
 }
@@ -508,6 +552,7 @@ pub async fn post_note(user: &LoggedInData, issue_id: i64, text: String) -> Resu
 
     thermite_core::api::analyses::record(
         &state.db,
+        user.org.scope(),
         issue_id,
         thermite_core::api::analyses::NewAnalysis {
             source: user.username.clone(),
@@ -534,6 +579,7 @@ pub async fn set_issue_status(
     let state = thermite();
     thermite_core::api::issues::update_status(
         &state.db,
+        user.org.scope(),
         id,
         &status,
         in_next_release,
@@ -557,6 +603,7 @@ pub async fn set_issues_status(
     for id in ids {
         thermite_core::api::issues::update_status(
             &state.db,
+            user.org.scope(),
             id,
             &status,
             in_next_release,
@@ -579,7 +626,7 @@ const MAX_DEMO_BURST: u32 = 25;
 /// Returns how many the endpoint accepted. Sending stops at the first refusal and reports it —
 /// a spent quota is a legitimate answer, and pretending otherwise would misrepresent the result.
 pub async fn raise_demo_error(
-    _user: &LoggedInData,
+    user: &LoggedInData,
     project_id: i64,
     kind: String,
     environment: String,
@@ -596,9 +643,14 @@ pub async fn raise_demo_error(
 
     // The DSN is the credential an SDK would be configured with, so the playground authenticates
     // exactly as one: look the project up, then send with its own public key.
-    let projects = thermite_core::api::projects::all(&state.db, &state.config)
-        .await
-        .map_err(app_error)?;
+    let projects = thermite_core::api::projects::all(
+        &state.db,
+        user.org.scope(),
+        &state.config,
+        user.org.manages(),
+    )
+    .await
+    .map_err(app_error)?;
     let project = projects
         .iter()
         .find(|p| p.id == project_id)
@@ -681,14 +733,8 @@ mod tests {
 
     #[test]
     fn a_visitor_reads_the_demo_project_and_nothing_else() {
-        assert!(readable(Reader::Anonymous, Some("demo"), "demo"));
-        assert!(!readable(Reader::Anonymous, Some("demo"), "billing"));
-        assert!(!readable(Reader::Anonymous, None, "demo"));
-    }
-
-    #[test]
-    fn a_user_reads_everything() {
-        assert!(readable(Reader::User, None, "billing"));
-        assert!(readable(Reader::User, Some("demo"), "billing"));
+        assert!(readable(Reader::Visitor, Some("demo"), "demo"));
+        assert!(!readable(Reader::Visitor, Some("demo"), "billing"));
+        assert!(!readable(Reader::Visitor, None, "demo"));
     }
 }

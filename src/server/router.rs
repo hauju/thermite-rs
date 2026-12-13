@@ -20,6 +20,50 @@ use crate::server;
 use crate::server::auth_store::{AppAuthUserStore, AppEmailSender};
 use crate::server::state::AppState;
 
+// oxidt-auth reads session data without checking that the account still exists.
+// Terms acceptance also needs this check while UserSession::data is gated.
+async fn local_session(
+    state: AppState,
+    session: tower_sessions::Session,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<axum::response::Response, crate::models::AppError> {
+    use crate::models::AppError;
+    use auth::session::LOGGED_IN_USER_SESSION_KEY;
+
+    let login = || async {
+        session
+            .get::<auth::LoggedInData>(LOGGED_IN_USER_SESSION_KEY)
+            .await
+            .map_err(|_| AppError::Internal("Could not read session".into()))?
+            .ok_or(AppError::Unauthorized)
+    };
+    let path = request.uri().path();
+    if path.starts_with("/auth/passkey/enroll/") || path == "/auth/session/accept-tos" {
+        let id = uuid::Uuid::parse_str(&login().await?.id).map_err(|_| AppError::Unauthorized)?;
+        if server::user::find_by_id(&state.db, id).await?.is_none() {
+            let _ = session
+                .remove::<auth::LoggedInData>(LOGGED_IN_USER_SESSION_KEY)
+                .await;
+            return Err(AppError::Unauthorized);
+        }
+    }
+
+    // Only a successful password login proves the configured credential.
+    // Looking up the address, verifying an OTP or replaying a cookie cannot claim it.
+    let password = path == "/auth/session/password/verify";
+    let response = next.run(request).await;
+    if password && response.status().is_success() {
+        let user = login().await?;
+        if state.config.admin_email.as_ref() == Some(&user.email) {
+            let mut tx = state.db.pool.begin().await?;
+            server::org::claim_instance(&mut tx, uuid::Uuid::parse_str(&user.id)?).await?;
+            tx.commit().await?;
+        }
+    }
+    Ok(response)
+}
+
 /// Mount the application's routes and middleware onto `base`.
 ///
 /// `main` passes the Topcoat pages as `base`. Tests pass `Router::new()` or a stand-in, which
@@ -87,8 +131,7 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         trust_proxy_headers: app_state.config.trust_proxy_headers,
         allowed_registration_emails: app_state.config.allowed_registration_emails.clone(),
         allowed_registration_domains: app_state.config.allowed_registration_domains.clone(),
-        // Closed after the first account unless the allowlists say otherwise; the waitlist is
-        // how a stranger gets in (see `waitlist.rs`).
+        // After bootstrap, OTP signup needs an allowlist match or an eligible invite.
         open_registration: false,
         // Offer the password step exactly when there is a password to check — the admin
         // credential. oxidt-auth treats a verified one as authorization by itself.
@@ -124,11 +167,15 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         None => auth::AuthState::local_without_email(user_store, passkey_store),
     };
     auth_state.rate_limit_store = rate_limit_store;
-    let auth_routes = auth::local_auth_router(auth_config, auth_state);
+    let auth_routes = auth::local_auth_router(auth_config, auth_state)
+        .route_layer(axum::middleware::from_fn(local_session));
 
     // HSTS is only safe over HTTPS, so gate it on the same flag as secure cookies.
     let hsts = app_state.config.secure_cookies;
-    let demo = app_state.config.demo_autologin;
+    // A public project on the marketing site must not deindex the site itself.
+    let demo = app_state.config.demo_project.is_some()
+        && !app_state.config.site
+        && app_state.config.site_url.is_some();
     let site = SiteMode {
         enabled: app_state.config.site,
         upstream: app_state.config.site_url.clone(),
@@ -145,18 +192,7 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
     let analytics_key = analytics_site.and(app_state.secrets.analytics_key.as_deref());
     let crawl_report = server::crawl_report::spawn(analytics_site, analytics_key);
 
-    // Public sandbox: GET /demo signs anyone in as the shared demo user (see server::demo_login).
-    let demo_login = if demo {
-        tracing::warn!(
-            "THERMITE_DEMO_AUTOLOGIN is set: GET /demo signs anyone in as the shared demo user, with write access to every project"
-        );
-        server::demo_login::demo_login_router()
-    } else {
-        Router::new()
-    };
-
     base.merge(auth_routes)
-        .merge(demo_login)
         // OAuth 2.1 authorization server + MCP connector (see src/server/oauth, mcp).
         .merge(server::oauth::oauth_router(pool.clone(), trust_proxy))
         .merge(server::mcp::mcp_router(app_state.clone(), trust_proxy))
@@ -209,9 +245,20 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         // pages that must stay out of the search index (see src/server/seo).
         .layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let invite = req.uri().path().starts_with("/invite/")
+                    || req.uri().path() == "/settings/invites";
                 let noindex = demo || server::seo::is_noindex_path(req.uri().path());
                 let mut res = next.run(req).await;
                 server::security::apply_security_headers(res.headers_mut(), hsts);
+                if invite {
+                    use axum::http::{HeaderValue, header};
+                    res.headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                    res.headers_mut().insert(
+                        header::REFERRER_POLICY,
+                        HeaderValue::from_static("strict-origin"),
+                    );
+                }
                 if noindex {
                     server::seo::mark_noindex(res.headers_mut());
                 }

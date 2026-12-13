@@ -85,9 +85,10 @@ is a misconfiguration, not a deployment.
 </Warning>
 
 <Note>
-**The first account owns everything.** With no allowlist configured, only the first account may
-register on a fresh instance, and registration closes as soon as any user exists. Register
-yours before you expose the instance to anything.
+**Register before exposing the instance.** Sign in with the admin password to claim
+**instance**. Without an admin credential, the first registered account becomes its owner.
+With no allowlist, later accounts need a qualifying invitation.
+Each account starts in its own personal organization.
 </Note>
 
 ## Send it a first event
@@ -161,16 +162,13 @@ beyond the SDK you would have used anyway — see the [SDKs guide](/docs/guides/
     the individual payloads are gone.
   </Accordion>
   <Accordion title="Public demo">
-    - `THERMITE_DEMO_PROJECT` — slug of one project anyone may read **without signing in**: its
+    - `THERMITE_DEMO_PROJECT` — reserved slug in the **instance** organization that anyone may read **without signing in**: its
       board and its issues, stack traces, breadcrumbs and user context included. The DSN and
       alert routing stay hidden, and nothing can be changed. Point it only at a project that
       receives synthetic or public data — the instance keeps it alive by raising a playground
       event into it every 10 to 30 minutes, and recreates and seeds it if it goes missing.
-    - `THERMITE_DEMO_URL` — where the landing page's "See the live demo" button goes when the demo
-      lives on another instance. Unset: the `THERMITE_DEMO_PROJECT` board here.
-    - `THERMITE_DEMO_AUTOLOGIN` — `true` makes `GET /demo` sign anyone in as the shared `demo`
-      user, with write access to every project. A public sandbox: run it on a throwaway
-      instance only. Links to it preview with the demo share card, and every page is `noindex`.
+    - `THERMITE_DEMO_URL` — link the landing page's live demo button to a read-only board,
+      for example `https://thermite.rs/projects/playground`. Defaults to the local public project.
     - `THERMITE_WAITLIST` — `true` puts hosted signup behind a waitlist: the landing and pricing
       pages collect addresses (into the `waitlist` table) instead of sending visitors to a closed
       registration.
@@ -184,8 +182,10 @@ beyond the SDK you would have used anyway — see the [SDKs guide](/docs/guides/
     - `THERMITE_ALERT_EMAIL` — comma-separated recipients
     - `THERMITE_ALERT_WEBHOOK` — one JSON object POSTed per alert
 
-    Instance-wide defaults; a project can override both with its own routing. With neither set,
-    alerting is off.
+    Only projects in the **instance** organization inherit these defaults. Project settings
+    override each channel separately. Other organizations use only their own project routing.
+    Every project webhook needs a public HTTPS URL. Only `THERMITE_ALERT_WEBHOOK` can use
+    HTTP or an internal address.
   </Accordion>
   <Accordion title="Self-reporting">
     - `THERMITE_DSN` — Thermite watches itself with its own SDK. Point this at a **different**

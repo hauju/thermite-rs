@@ -8,7 +8,7 @@ Self-hosted, agent-native error tracking, written in Rust. Thermite speaks Sentr
 protocol — point any unmodified Sentry SDK at it and errors group into issues in your own
 Postgres. Your coding agent triages them over MCP and leaves its diagnosis on the issue page.
 
-**[Live demo](https://demo.thermite.rs/demo)** · **[Docs](https://thermite.rs/docs/getting-started/introduction)** · **[Self-hosting](https://thermite.rs/docs/getting-started/self-hosting)** · a hosted instance runs at **[thermite.rs](https://thermite.rs)**
+**[Try the demo](#try-it)** · **[Docs](https://thermite.rs/docs/getting-started/introduction)** · **[Self-hosting](https://thermite.rs/docs/getting-started/self-hosting)** · a hosted instance runs at **[thermite.rs](https://thermite.rs)**
 
 ![Issue list](.github/images/issues.png)
 
@@ -63,12 +63,12 @@ before.
 
 ```bash
 docker compose -f compose.demo.yaml up -d
-open http://localhost:8080/demo
+open http://localhost:8080/projects/playground
 ```
 
-A populated dashboard with no identity provider, no SMTP account and no secrets to
-fill in: `/demo` signs you in, and the demo project seeds and feeds itself. It is
-bound to `127.0.0.1` and has no login at all, so look at it — do not deploy it.
+The read-only public project needs no account. Allow about two minutes for the first
+events to appear. The stack uses loopback ports and fixed secrets for local testing.
+For the hosted demo, choose **See the live demo** on [thermite.rs](https://thermite.rs).
 
 ## Quickstart
 
