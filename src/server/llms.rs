@@ -24,7 +24,8 @@ POST /mcp — Model Context Protocol over Streamable HTTP. Authenticate with
 your MCP client starts automatically.
 
 Tools: list_projects, create_project, setup_project, verify_setup, list_issues, get_issue, get_event, project_stats,
-release_health, list_monitors, get_trace, list_failed_traces, pending_triage, claim_triage, ack_triage, post_analysis,
+release_health, list_monitors, get_trace, list_failed_traces, get_agent_stats, compare_models,
+list_slow_tools, list_expensive_runs, pending_triage, claim_triage, ack_triage, post_analysis,
 fix_record, set_issue_status.
 
 The triage loop: claim_triage (leases work so parallel agents never collide) -> get_issue (one

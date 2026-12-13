@@ -10,6 +10,7 @@
 
 pub mod activity;
 pub mod admin;
+pub mod agents;
 pub mod alerts;
 pub mod analyses;
 pub mod fixes;
@@ -52,6 +53,7 @@ pub fn routes() -> Router<ThermiteState> {
             "/api/v1/projects/{slug}/keys",
             post(admin::post_project_key),
         )
+        .route("/api/v1/projects/{slug}/agents", get(agents::dashboard))
         .route("/api/v1/projects/{slug}/traces", get(traces::list))
         .route("/api/v1/projects/{slug}/traces/{id}", get(traces::detail))
         .route("/api/v1/projects/{slug}/issues", get(issues::list))

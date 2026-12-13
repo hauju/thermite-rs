@@ -329,3 +329,88 @@ async fn retention_batches_count_spans_without_splitting_traces(db: PgPool) {
         .unwrap();
     assert_eq!(sizes, [2, 2, 2]);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn analytics_count_runs_once_and_keep_only_recent_project_metadata(db: PgPool) {
+    use thermite_core::api::agents;
+    let project = create_project(&db, "crew", PUBLIC_KEY).await;
+    let other = create_project(&db, "other", &"b".repeat(32)).await;
+    let state = state(db.clone());
+    let mut chat = span(ROOT, false);
+    chat["attributes"] = json!([
+        {"key":"gen_ai.operation.name","value":{"stringValue":"chat"}},
+        {"key":"gen_ai.request.model","value":{"stringValue":"alias"}},
+        {"key":"gen_ai.response.model","value":{"stringValue":"model-a"}},
+        {"key":"gen_ai.provider.name","value":{"stringValue":"provider"}},
+        {"key":"gen_ai.usage.input_tokens","value":{"intValue":"40"}},
+        {"key":"gen_ai.usage.cache_read.input_tokens","value":{"intValue":"15"}},
+        {"key":"gen_ai.prompt","value":{"stringValue":"private"}}
+    ]);
+    let mut tool = span("1111111111111111", true);
+    tool["parentSpanId"] = json!(ROOT);
+    tool["endTimeUnixNano"] = json!(9_000_000);
+    tool["attributes"] = json!([
+        {"key":"gen_ai.tool.name","value":{"stringValue":"search"}},
+        {"key":"gen_ai.tool.call.arguments","value":{"stringValue":"private"}},
+        {"key":"gen_ai.agent.name","value":{"stringValue":"scout"}},
+        {"key":"oxidt.task.repairs_total","value":{"intValue":"2"}},
+        {"key":"oxidt.agent.cost_usd","value":{"doubleValue":0.25}}
+    ]);
+    let mut retry = tool.clone();
+    retry["traceId"] = json!("2".repeat(32));
+    retry["endTimeUnixNano"] = json!(2_000_000);
+    retry["status"] = json!({"code":1});
+    retry["attributes"] = json!([{"key":"gen_ai.tool.name","value":{"stringValue":"search"}}]);
+    let mut ordinary = span(ROOT, false);
+    ordinary["traceId"] = json!("3".repeat(32));
+    ordinary["name"] = json!("GET /");
+    let batch = vec![chat, tool, retry, ordinary];
+    for (p, key) in [
+        (project, PUBLIC_KEY),
+        (project, PUBLIC_KEY),
+        (other, &"b".repeat(32)),
+    ] {
+        assert_eq!(
+            send(state.clone(), request(p, key, batch.clone()))
+                .await
+                .status(),
+            200
+        );
+    }
+    let report = agents::report(&db, "crew").await.unwrap();
+    assert_eq!(report.stats.runs, 2);
+    assert_eq!(report.stats.runs_with_failed_spans, 1);
+    assert_eq!(report.stats.p95_ns, Some(8_000_000));
+    assert_eq!(report.stats.input_tokens, Some(40));
+    assert_eq!(report.stats.cached_input_tokens, Some(15));
+    assert_eq!(report.stats.cost_usd, Some(0.25));
+    assert_eq!(report.stats.runs_with_cost, 1);
+    assert_eq!(report.expensive_runs.len(), 1);
+    assert_eq!(report.expensive_runs[0].trace_id, ID);
+    assert_eq!(report.models.len(), 1);
+    assert_eq!(report.models[0].model, "model-a");
+    assert_eq!(report.models[0].provider.as_deref(), Some("provider"));
+    assert_eq!(report.models[0].cost_usd, None);
+    assert_eq!(report.tools[0].calls, 2);
+    assert_eq!(report.tools[0].failed, 1);
+    assert_eq!(report.tools[0].slowest_trace_id, ID);
+    assert_eq!(report.tools[0].p95_ns, 8_000_000);
+    let details = traces::get(&db, "crew", ID).await.unwrap();
+    assert!(!serde_json::to_string(&details).unwrap().contains("private"));
+    assert!(
+        details
+            .spans
+            .iter()
+            .any(|s| s.agent.as_deref() == Some("scout") && s.repairs == Some(2))
+    );
+    sqlx::query("update trace_spans set received_at=now()-interval '25 hours' where project_id=$1")
+        .bind(project)
+        .execute(&db)
+        .await
+        .unwrap();
+    let empty = agents::report(&db, "crew").await.unwrap();
+    assert_eq!(empty.stats.runs, 0);
+    assert_eq!(empty.stats.cost_usd, None);
+    assert!(empty.tools.is_empty() && empty.models.is_empty() && empty.expensive_runs.is_empty());
+    assert_eq!(agents::report(&db, "other").await.unwrap().stats.runs, 2);
+}

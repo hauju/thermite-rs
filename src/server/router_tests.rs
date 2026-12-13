@@ -780,6 +780,10 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         "list_monitors",
         "get_trace",
         "list_failed_traces",
+        "get_agent_stats",
+        "compare_models",
+        "list_slow_tools",
+        "list_expensive_runs",
         "pending_triage",
         "claim_triage",
         "ack_triage",
@@ -818,7 +822,13 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
         .bearer_auth(&key)
         .json(&json!({"resourceSpans":[{"scopeSpans":[{"spans":[{
             "traceId":trace,"spanId":"2".repeat(16),"name":"oxidt.ci.attempt",
-            "startTimeUnixNano":"100","endTimeUnixNano":"150","status":{"code":2}
+            "startTimeUnixNano":"100","endTimeUnixNano":"150","status":{"code":2},
+            "attributes":[{"key":"gen_ai.request.model","value":{"stringValue":"model-a"}},
+                          {"key":"oxidt.agent.cost_usd","value":{"doubleValue":0.25}}]
+        },{
+            "traceId":trace,"spanId":"3".repeat(16),"parentSpanId":"2".repeat(16),
+            "name":"lookup","startTimeUnixNano":"110","endTimeUnixNano":"149",
+            "attributes":[{"key":"gen_ai.tool.name","value":{"stringValue":"lookup"}}]
         }]}]}]}))
         .send()
         .await
@@ -867,6 +877,47 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
         assert_eq!(summary["trace_id"], trace, "{name}");
         assert_eq!(summary["failed"], true);
     }
+    for (name, field, value) in [
+        ("get_agent_stats", "/runs", json!(1)),
+        ("compare_models", "/models/0/model", json!("model-a")),
+        ("list_slow_tools", "/tools/0/slowest_trace_id", json!(trace)),
+        ("list_expensive_runs", "/runs/0/cost_usd", json!(0.25)),
+    ] {
+        let (_, _, response) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+                "params":{"name":name,"arguments":{"project":"crew"}}}),
+        )
+        .await;
+        assert_eq!(
+            response.unwrap()["result"]["structuredContent"].pointer(field),
+            Some(&value),
+            "{name}"
+        );
+    }
+    let analytics = format!("{base}/api/v1/projects/crew/agents");
+    assert_eq!(
+        client()
+            .get(&analytics)
+            .bearer_auth("a".repeat(32))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let response: serde_json::Value = client()
+        .get(analytics)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["stats"]["runs_with_failed_spans"], 1);
 }
 
 /// The agent setup loop: `setup_project` is safe to re-run, and
