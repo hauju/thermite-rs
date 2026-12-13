@@ -1,6 +1,4 @@
-//! The marketing site's shell — navbar and footer — and the pieces its pages share: the
-//! waitlist form and the FAQ card. Only rendered where `THERMITE_SITE` is set; the router
-//! answers those paths itself everywhere else (`server::router::site_route`).
+//! Marketing site navigation, footer and waitlist. Only rendered with `THERMITE_SITE` enabled.
 
 use std::net::SocketAddr;
 
@@ -19,8 +17,7 @@ use topcoat::{
 use super::ctx::{FlashKind, flash, user};
 use super::meta::page_meta;
 use super::ui::{document, mark};
-use crate::errors_data::demo_link;
-use crate::waitlist::{join_waitlist, waitlist_open};
+use crate::waitlist::join_waitlist;
 
 pub(super) const GITHUB: &str = "https://github.com/hauju/thermite-rs";
 
@@ -75,8 +72,6 @@ pub async fn site_shell(
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     let signed_in = user(cx).await.is_some();
-    let demo = demo_link();
-    let waitlist = waitlist_open();
     Ok(view! {
         document(
             title: title.clone(),
@@ -87,9 +82,6 @@ pub async fn site_shell(
 
             ),
             <div class="sticky top-0 z-30 px-4 pt-3">
-                // A floating pill: logo left, quiet text links, one CTA right. On a phone the
-                // wordmark, the demo link, GitHub and "Sign in" hide; each is reachable
-                // elsewhere (the hero has the demo, the footer has GitHub).
                 <nav
                     class="mx-auto flex max-w-2xl items-center gap-2 rounded-full border border-base-300 bg-base-200/80 py-2 pr-2 pl-4 shadow-lg backdrop-blur"
                 >
@@ -102,16 +94,12 @@ pub async fn site_shell(
                     </a>
                     <div class="flex-1"></div>
                     <div class="flex items-center gap-1">
-                        nav_link(href: "/docs", label: "Docs")
-                        nav_link(href: "/pricing", label: "Pricing")
-                        if let Some(url) = &demo {
-                            <a
-                                href=(url)
-                                class="hidden rounded-full px-3 py-1.5 text-sm font-medium text-muted transition-colors hover:text-base-content sm:inline-flex"
-                            >
-                                "Demo"
-                            </a>
-                        }
+                        <a
+                            href="/docs"
+                            class="rounded-full px-3 py-1.5 text-sm font-medium text-muted transition-colors hover:text-base-content"
+                        >
+                            "Docs"
+                        </a>
                         <a
                             href=(GITHUB)
                             target="_blank"
@@ -131,49 +119,24 @@ pub async fn site_shell(
                             "Dashboard"
                         </a>
                     } else {
-                        // Two doors: the loud one for the reader who has never been here, the
-                        // quiet one for the one who already has an account. While signup is
-                        // closed the loud one cannot be the login — it would end at a refused
-                        // address.
                         <a
                             href="/login"
                             class="hidden shrink-0 rounded-full px-3 py-1.5 text-sm font-medium text-muted transition-colors hover:text-base-content sm:inline-flex"
                         >
                             "Sign in"
                         </a>
-                        if waitlist {
-                            <a
-                                href="/pricing#waitlist"
-                                class="btn btn-primary btn-sm shrink-0 rounded-full px-4"
-                            >
-                                "Join the waitlist"
-                            </a>
-                        } else {
-                            <a
-                                href="/login"
-                                class="btn btn-primary btn-sm shrink-0 rounded-full px-4"
-                            >
-                                "Get Started"
-                            </a>
-                        }
+                        <a
+                            href="/#waitlist"
+                            class="btn btn-primary btn-sm shrink-0 rounded-full px-4"
+                        >
+                            "Join the waitlist"
+                        </a>
                     }
                 </nav>
             </div>
             <main class="min-h-screen bg-base-100">(child)</main>
             footer()
         )
-    })
-}
-
-#[component]
-async fn nav_link(cx: &Cx, href: &'static str, label: &'static str) -> Result<impl View> {
-    Ok(view! {
-        <a
-            href=(href)
-            class="rounded-full px-3 py-1.5 text-sm font-medium text-muted transition-colors hover:text-base-content"
-        >
-            (label)
-        </a>
     })
 }
 
@@ -185,7 +148,6 @@ async fn footer(cx: &Cx) -> Result<impl View> {
             "Product",
             &[
                 ("About", "/about"),
-                ("Pricing", "/pricing"),
                 ("Dashboard", "/dashboard"),
                 ("Projects", "/projects"),
                 ("Sign in", "/login"),
@@ -287,8 +249,6 @@ async fn footer(cx: &Cx) -> Result<impl View> {
     })
 }
 
-/// One question and its answer. Shared by the landing and pricing pages: the two FAQ sections
-/// answer different questions, but a reader moving between them should not see two designs.
 #[component]
 pub async fn faq_card(cx: &Cx, question: &str, answer: &str) -> Result<impl View> {
     Ok(view! {
@@ -301,17 +261,14 @@ pub async fn faq_card(cx: &Cx, question: &str, answer: &str) -> Result<impl View
     })
 }
 
-/// Email capture: one field and one button. `back` is the page (and anchor) the answer comes
-/// back to as a flash.
 #[component]
-pub async fn waitlist_form(cx: &Cx, back: &'static str) -> Result<impl View> {
+pub async fn waitlist_form(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <form
             method="post"
             action="/waitlist"
             class="flex flex-col sm:flex-row gap-2 w-full max-w-md"
         >
-            <input type="hidden" name="back" value=(back)>
             <input
                 type="email"
                 name="email"
@@ -331,17 +288,12 @@ pub async fn waitlist_form(cx: &Cx, back: &'static str) -> Result<impl View> {
 #[derive(Deserialize)]
 struct Join {
     email: String,
-    back: String,
 }
 
 /// The one unauthenticated write on the marketing pages; `waitlist::join_waitlist` carries its
 /// own per-IP quota.
 #[route(POST "/waitlist")]
 async fn join(cx: &Cx, Form(form): Form<Join>) -> Result<SeeOther> {
-    let back = match form.back.as_str() {
-        "/#waitlist" | "/pricing#waitlist" => form.back.clone(),
-        _ => "/".to_string(),
-    };
     let peer = request::extensions(cx)
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
         .map(|info| info.0);
@@ -363,5 +315,5 @@ async fn join(cx: &Cx, Form(form): Form<Join>) -> Result<SeeOther> {
             flash(cx, FlashKind::Error, message).await;
         }
     }
-    Ok(see_other(back))
+    Ok(see_other("/#waitlist"))
 }

@@ -51,7 +51,6 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     }
     let locale = Locale::from_headers(request::headers(cx));
     let site = crate::errors_data::site_enabled();
-    let waitlist = site && !terms_pending && crate::waitlist::waitlist_open();
     Ok(view! {
         document(
             title: locale.pick("Sign in", "Anmelden"),
@@ -92,10 +91,10 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             }
                         </div>
                     </div>
-                    if waitlist {
+                    if site && !terms_pending {
                         <p class="mt-5 text-sm text-center">
                             (locale.pick("Need an account? ", "Noch kein Konto? "))
-                            <a class="link link-primary" href="/pricing#waitlist">
+                            <a class="link link-primary" href="/#waitlist">
                                 (locale.pick(
                                     "Join the waitlist",
                                     "Auf die Warteliste setzen",

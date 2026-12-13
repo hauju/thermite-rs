@@ -124,10 +124,12 @@ beyond the SDK you would have used anyway — see the [SDKs guide](/docs/guides/
     - `SECURE_COOKIES` — `true` in production (HTTPS)
     - `TRUST_PROXY_HEADERS` — `true` behind a reverse proxy, so rate limiting trusts the forwarded
       client IP
-    - `THERMITE_SITE` — `true` also serves the marketing site (the landing page, `/pricing`, the
-      legal pages). Off by default, which is what a self-hosted instance wants: `/` redirects to
-      `/dashboard` and those pages answer `404`. The docs, `/llms.txt` and the application are
-      unaffected either way.
+    - `THERMITE_SITE` — `true` enables the homepage, `/about` and the legal pages. The homepage
+      collects email addresses for hosted signup in the `waitlist` table, with a limit of five
+      submissions per minute per IP. By default, `/` redirects to `/dashboard` and the other
+      marketing pages return `404`. The docs and `/llms.txt` remain available.
+    - `THERMITE_SITE_URL` — optional marketing site origin. With `THERMITE_SITE` off, only
+      `/about` and `/legal/*` redirect there.
   </Accordion>
   <Accordion title="Authentication">
     - `THERMITE_ADMIN_EMAIL` / `THERMITE_ADMIN_PASSWORD` — the operator credential. Set both
@@ -167,11 +169,6 @@ beyond the SDK you would have used anyway — see the [SDKs guide](/docs/guides/
       alert routing stay hidden, and nothing can be changed. Point it only at a project that
       receives synthetic or public data — the instance keeps it alive by raising a playground
       event into it every 10 to 30 minutes, and recreates and seeds it if it goes missing.
-    - `THERMITE_DEMO_URL` — link the landing page's live demo button to a read-only board,
-      for example `https://thermite.rs/projects/playground`. Defaults to the local public project.
-    - `THERMITE_WAITLIST` — `true` puts hosted signup behind a waitlist: the landing and pricing
-      pages collect addresses (into the `waitlist` table) instead of sending visitors to a closed
-      registration.
   </Accordion>
   <Accordion title="Web analytics">
     There is nothing to turn off: a self-hosted instance carries no tracker and the server calls

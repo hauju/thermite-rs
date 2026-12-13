@@ -34,21 +34,11 @@ pub struct Config {
     /// Slug of the one project anyone may read without signing in — its board and issues, with
     /// the DSN and alert routing withheld and nothing writable. Unset: no anonymous reads.
     pub demo_project: Option<String>,
-    /// Where the landing page's "See the live demo" button goes. Unset: this instance's
-    /// `demo_project` board, if there is one.
-    pub demo_url: Option<String>,
-    /// Whether the marketing site is served at all: the landing page, pricing and the legal
-    /// pages. Off by default, so the published image is just the application — those pages are
-    /// thermite.rs's, not a self-hoster's.
+    /// Serve the landing page with its waitlist, About and the legal pages. Off by default.
     pub site: bool,
-    /// The instance that *is* the marketing site, for one that is not: its about, pricing and
-    /// legal paths redirect there instead of answering `404`. Unset — every self-hosted
-    /// instance — they stay a `404`, because sending a self-hoster's visitors to thermite.rs is
-    /// not a default anyone opts into. Trailing slash trimmed so the path can be appended.
+    /// Optional origin for About and legal page redirects when the marketing site is off.
+    /// Trailing slash trimmed so the path can be appended.
     pub site_url: Option<String>,
-    /// Hosted signup is behind a waitlist: the landing and pricing pages collect addresses instead
-    /// of sending people to a registration that would refuse them.
-    pub waitlist: bool,
     /// Oxidt Analytics site public id (`ANALYTICS_SITE`), and only on the marketing site: the
     /// image is public, so a self-hosted instance carries no tracker and phones nowhere even
     /// with the variable set. `None` turns off the tracker, the relay and the crawler report.
@@ -123,13 +113,9 @@ impl Config {
                 "THERMITE_ALLOWED_EMAIL_DOMAINS",
             )),
             demo_project: get_env_optional("THERMITE_DEMO_PROJECT"),
-            demo_url: get_env_optional("THERMITE_DEMO_URL"),
             site,
             site_url: get_env_optional("THERMITE_SITE_URL")
                 .map(|v| v.trim_end_matches('/').to_string()),
-            waitlist: get_env_optional("THERMITE_WAITLIST")
-                .map(|v| v == "true")
-                .unwrap_or(false),
             analytics_site: analytics_site(site, get_env_optional("ANALYTICS_SITE")),
             db_max_connections: parse_env_or("DATABASE_MAX_CONNECTIONS", 10),
             db_ingest_max_connections: parse_env_or("DATABASE_INGEST_MAX_CONNECTIONS", 10),

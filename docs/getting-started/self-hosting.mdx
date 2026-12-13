@@ -197,10 +197,11 @@ on the [development setup page](/docs/getting-started/installation#environment-v
     and no admin credential at all. With neither, boot fails, naming what to set.
   </Accordion>
   <Accordion title="The marketing site">
-    `THERMITE_SITE=true` also serves thermite.rs's landing page, `/pricing` and the legal pages
-    from your instance. Off by default, which is what you want: the image is just the
-    application, `/` redirects to `/dashboard` and those paths answer `404`. The docs,
-    `/llms.txt` and the product itself are unaffected either way.
+    By default, `/` redirects to `/dashboard` and `/about` and `/legal/*` return `404`.
+    Set `THERMITE_SITE_URL` to redirect About and legal pages to a separate marketing site.
+
+    `THERMITE_SITE=true` serves those pages locally and puts a hosted signup waitlist on
+    the homepage. The docs and `/llms.txt` are available in either mode.
   </Accordion>
   <Accordion title="Web analytics">
     None. A self-hosted instance carries no tracker and the server calls nowhere — the published
@@ -254,5 +255,3 @@ without an account. Allow about two minutes for the first events to appear.
 docker compose -f compose.demo.yaml up -d
 open http://localhost:8080/projects/playground
 ```
-
-For the hosted version, choose **See the live demo** on [thermite.rs](https://thermite.rs).

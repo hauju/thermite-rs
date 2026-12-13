@@ -29,7 +29,6 @@ const INDEXNOW_KEY: &str = "07f108efc1b4c2de0a33a65932668132";
 const PUBLIC_PAGES: &[&str] = &[
     "/",
     "/about",
-    "/pricing",
     "/legal/imprint",
     "/legal/privacy",
     "/legal/terms",
@@ -187,7 +186,7 @@ mod tests {
         }
         for path in [
             "/",
-            "/pricing",
+            "/about",
             "/docs/getting-started/introduction",
             "/projectsx",
         ] {
@@ -200,11 +199,10 @@ mod tests {
     #[test]
     fn the_sitemap_lists_the_marketing_pages_only_where_they_exist() {
         let with_site = sitemap_xml("https://thermite.rs", true);
-        assert!(with_site.contains("<loc>https://thermite.rs/pricing</loc>"));
+        assert!(with_site.contains("<loc>https://thermite.rs/about</loc>"));
 
         let docs_only = sitemap_xml("https://errors.example.com", false);
         assert!(!docs_only.contains("/about"), "{docs_only}");
-        assert!(!docs_only.contains("/pricing"), "{docs_only}");
         assert!(!docs_only.contains("/legal/"), "{docs_only}");
         assert!(
             docs_only.contains("<loc>https://errors.example.com/docs/"),

@@ -11,11 +11,9 @@ use topcoat::{
 };
 
 use super::lucide;
-use super::meta::{SITE_DESCRIPTION, faq_page, json_ld, offer, software_application};
+use super::meta::{SITE_DESCRIPTION, faq_page, json_ld, software_application};
 use super::site::{faq_card, site_shell, waitlist_form};
 use super::ui::mark;
-use crate::errors_data::demo_link;
-use crate::waitlist::waitlist_open;
 
 // `home.rs` serves `/` itself rather than `/home`.
 segment!(kind: Group);
@@ -107,18 +105,8 @@ const FEATURES: [(IconData, &str, &str); 6] = [
 
 #[page]
 async fn home(cx: &Cx) -> Result<impl View> {
-    let demo = demo_link();
-    // While hosted signup is behind the waitlist, the form takes the primary spot: a "Get
-    // Started" that ends at a closed registration is worse than none.
-    let waitlist = waitlist_open();
     let structured = view! {
-        json_ld(
-            data: software_application(
-                "/",
-                SITE_DESCRIPTION,
-                offer("Free", "0", "1,000 errors / month"),
-            )
-        )
+        json_ld(data: software_application())
         json_ld(data: faq_page(&FAQ))
     };
     Ok(view! {
@@ -154,19 +142,19 @@ async fn home(cx: &Cx) -> Result<impl View> {
                         >
                             "Drop-in for any Sentry SDK, self-hosted on your Postgres. A coding agent picks up each new issue over MCP and leaves its diagnosis and a pull request on the issue page."
                         </p>
-                        if waitlist {
-                            <div
-                                id="waitlist"
-                                class="landing-hero-rise hero-delay-4 w-full flex justify-center mb-4 scroll-mt-24"
-                            >
-                                waitlist_form(back: "/#waitlist")
-                            </div>
-                        }
-                        calls_to_action(
-                            demo: demo.as_deref(),
-                            waitlist: waitlist,
-                            docs: true
-                        )
+                        <div
+                            id="waitlist"
+                            class="landing-hero-rise hero-delay-4 w-full flex justify-center mb-4 scroll-mt-24"
+                        >
+                            waitlist_form()
+                        </div>
+                        <a
+                            href="/docs"
+                            class="landing-hero-rise hero-delay-4 btn btn-ghost btn-lg rounded-xl gap-2"
+                        >
+                            icon(data: lucide::BOOK_OPEN)
+                            "Read the docs"
+                        </a>
                         // The whole migration, shown rather than claimed: a reader can hold this
                         // against their own config without opening the docs.
                         <pre
@@ -183,10 +171,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
                         <p class="text-center text-sm text-muted mb-4">
                             "The crash, the agent's diagnosis, and the pull request that fixes it."
                         </p>
-                        // After looking at a screenshot people try to click it, so it opens the
-                        // live board when there is one.
-                        <a
-                            href=(demo.as_deref())
+                        <div
                             class="block rounded-xl border border-base-300 shadow-2xl overflow-hidden bg-base-200"
                         >
                             <img
@@ -198,18 +183,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
                                 class="block w-full h-auto"
                                 alt="Thermite's issue page: a TypeError from checkout/pricing.py, an analysis posted by claude-code with high confidence against release 1.1.0, a Review the fix button linking to a pull request, and tag distributions for environment, release and server."
                             >
-                        </a>
-                        if let Some(url) = &demo {
-                            <p class="text-center mt-4">
-                                <a
-                                    href=(url)
-                                    class="link link-primary inline-flex items-center gap-1 text-sm"
-                                >
-                                    "Open this in the live demo"
-                                    icon(data: lucide::ARROW_RIGHT)
-                                </a>
-                            </p>
-                        }
+                        </div>
                     </div>
                     // The triage loop — the part no other error tracker has.
                     <div class="w-full mt-20">
@@ -274,28 +248,18 @@ async fn home(cx: &Cx) -> Result<impl View> {
                             }
                         </div>
                     </div>
-                    // The same actions as the hero, for the reader who got this far.
                     <div
                         class="w-full mt-20 rounded-2xl border border-base-300 bg-base-200/60 p-8 text-center"
                     >
                         <h2
                             class="text-2xl sm:text-3xl font-semibold tracking-tight mb-2"
                         >
-                            "Point a DSN at it."
+                            "Want us to host Thermite for you?"
                         </h2>
                         <p class="text-muted mb-6">
-                            "Free for 1,000 errors a month, self-hosted for nothing."
+                            "We’ll email you when hosted signup opens."
                         </p>
-                        if waitlist {
-                            <div class="flex justify-center mb-4">
-                                waitlist_form(back: "/#waitlist")
-                            </div>
-                        }
-                        calls_to_action(
-                            demo: demo.as_deref(),
-                            waitlist: waitlist,
-                            docs: false
-                        )
+                        <div class="flex justify-center">waitlist_form()</div>
                     </div>
                 </div>
             </section>
@@ -314,43 +278,6 @@ async fn section_heading(
         <div class="text-center mb-8">
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight">(title)</h2>
             <p class="text-muted mt-2 max-w-xl mx-auto">(subtitle)</p>
-        </div>
-    })
-}
-
-/// "Get Started" unless the waitlist holds that spot, the live demo when there is one, and the
-/// docs.
-#[component]
-async fn calls_to_action(
-    cx: &Cx,
-    demo: Option<&str>,
-    waitlist: bool,
-    docs: bool,
-) -> Result<impl View> {
-    Ok(view! {
-        <div
-            class="landing-hero-rise hero-delay-4 flex flex-col sm:flex-row items-center justify-center gap-3"
-        >
-            if !waitlist {
-                <a href="/login" class="btn btn-primary btn-lg rounded-xl gap-2">
-                    "Get Started"
-                    icon(data: lucide::ARROW_RIGHT)
-                </a>
-            }
-            // The live board, when this instance exposes one: the shortest path to "what does
-            // it actually look like".
-            if let Some(url) = demo {
-                <a href=(url) class="btn btn-outline btn-lg rounded-xl gap-2">
-                    icon(data: lucide::EYE)
-                    "See the live demo"
-                </a>
-            }
-            if docs {
-                <a href="/docs" class="btn btn-ghost btn-lg rounded-xl gap-2">
-                    icon(data: lucide::BOOK_OPEN)
-                    "Read the docs"
-                </a>
-            }
         </div>
     })
 }
