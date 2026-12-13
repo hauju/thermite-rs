@@ -1,4 +1,5 @@
-//! `/jump?q=`: where the ⌘K palette goes — a project by name or slug, or an issue by id.
+//! `/jump?q=`: where the ⌘K palette goes — a project by name or slug, an issue by id, or one of
+//! the app's own pages by name.
 //!
 //! The palette filters its list in the browser as you type (`assets/js/palette.js`); this is
 //! what Enter submits, so the same rule decides with or without the script.
@@ -23,14 +24,32 @@ pub const MAX_RESULTS: usize = 8;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Issue(i64),
-    Project { slug: String, name: String },
+    Project {
+        slug: String,
+        name: String,
+    },
+    Page {
+        href: &'static str,
+        name: &'static str,
+    },
 }
+
+/// The pages the palette can jump to by name. Offered only once something is typed, after the
+/// projects: an empty palette is for picking a project.
+pub const PAGES: [(&str, &str); 5] = [
+    ("Dashboard", "/dashboard"),
+    ("Projects", "/projects"),
+    ("Playground", "/playground"),
+    ("Settings", "/settings"),
+    ("Docs", "/docs"),
+];
 
 impl Target {
     pub fn href(&self) -> String {
         match self {
             Target::Issue(id) => format!("/issues/{id}"),
             Target::Project { slug, .. } => format!("/projects/{slug}"),
+            Target::Page { href, .. } => href.to_string(),
         }
     }
 }
@@ -65,6 +84,14 @@ pub fn results(query: &str, projects: &[ProjectSummary]) -> Vec<Target> {
                 name: p.name.clone(),
             }),
     );
+    if !needle.is_empty() {
+        out.extend(
+            PAGES
+                .iter()
+                .filter(|(name, _)| name.to_lowercase().contains(&needle))
+                .map(|&(name, href)| Target::Page { href, name }),
+        );
+    }
     out
 }
 
@@ -128,5 +155,17 @@ mod tests {
         assert_eq!(results("store", &projects).len(), 1);
         assert_eq!(results("", &projects).len(), 2);
         assert!(results("nothing", &projects).is_empty());
+    }
+
+    #[test]
+    fn a_page_is_found_by_name_but_never_crowds_an_empty_palette() {
+        let projects = [project("settings-sync", "Settings Sync")];
+        let found = results("sett", &projects);
+        assert!(
+            matches!(&found[0], Target::Project { .. }),
+            "projects first"
+        );
+        assert_eq!(found[1].href(), "/settings");
+        assert_eq!(results("", &projects).len(), 1);
     }
 }

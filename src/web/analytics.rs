@@ -2,6 +2,7 @@
 //! with `ANALYTICS_SITE` set (`Config::analytics_site`). Elsewhere no tag at all: the image is
 //! public, so a self-hosted instance must phone nowhere. The id is validated where it is read.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     view::{View, component, view},
@@ -10,7 +11,7 @@ use topcoat::{
 use crate::server::state::AppState;
 
 #[component]
-pub(super) async fn tracker() -> Result<impl View> {
+pub(super) async fn tracker(cx: &Cx) -> Result<impl View> {
     let state = AppState::global();
     let site = state.config.analytics_site.as_deref();
     // First-party when the relay is mounted, so blockers see no third party.

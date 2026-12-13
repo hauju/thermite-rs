@@ -93,6 +93,7 @@ fn env_i64(key: &str, default: i64) -> i64 {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Swept {
+    pub trace_spans: u64,
     pub events_by_age: u64,
     pub events_by_quota: u64,
     pub notifications: u64,
@@ -104,7 +105,8 @@ pub struct Swept {
 
 impl Swept {
     pub fn total(&self) -> u64 {
-        self.events_by_age
+        self.trace_spans
+            + self.events_by_age
             + self.events_by_quota
             + self.notifications
             + self.tag_values
@@ -118,10 +120,6 @@ impl Swept {
 pub async fn sweep(db: &PgPool, policy: &Policy) -> AppResult<Swept> {
     let mut swept = Swept::default();
 
-    if policy.disabled() {
-        return Ok(swept);
-    }
-
     // Per project rather than one global statement: both rules are per-project, and the
     // (project_id, received_at desc) index only helps when the project is pinned.
     let projects: Vec<(i64,)> = sqlx::query_as("select id from projects order by id")
@@ -129,6 +127,7 @@ pub async fn sweep(db: &PgPool, policy: &Policy) -> AppResult<Swept> {
         .await?;
 
     for (project_id,) in projects {
+        swept.trace_spans += sweep_traces(db, project_id, policy).await?;
         if let Some(days) = policy.max_age_days {
             let cutoff = Utc::now() - chrono::Duration::days(days);
             swept.events_by_age += delete_older_than(db, project_id, cutoff, policy.batch).await?;
@@ -149,9 +148,65 @@ pub async fn sweep(db: &PgPool, policy: &Policy) -> AppResult<Swept> {
         swept.outcome_buckets += sweep_outcome_buckets(db, cutoff, policy.batch).await?;
     }
 
-    swept.notifications += sweep_notifications(db, policy.batch).await?;
+    if !policy.disabled() {
+        swept.notifications += sweep_notifications(db, policy.batch).await?;
+    }
 
     Ok(swept)
+}
+
+/// Evict whole traces, including successful siblings when a trace contains a failure.
+/// Use the last receipt time: agent jobs can finish well after the root was submitted.
+async fn sweep_traces(db: &PgPool, project: i64, policy: &Policy) -> AppResult<u64> {
+    let days = policy.max_age_days.unwrap_or(7).min(7);
+    // Rank once per project. Expired traces no longer consume the retained span budget.
+    let victims = sqlx::query_as::<_, (String, i64)>(
+        "with history as (
+            select trace_id, last_seen, spans, last_seen < now() -
+                (case when failed then $2::int else 1 end) * interval '24 hours' as expired
+            from trace_summaries where project_id=$1
+        ), ranked as (
+            select trace_id, spans, expired,
+                   sum(spans) filter (where not expired) over (order by last_seen desc, trace_id) as running_total
+            from history
+        )
+        select trace_id, spans from ranked where expired or running_total > 100000",
+    )
+    .bind(project)
+    .bind(days as i32)
+    .fetch_all(db)
+    .await?;
+
+    let mut total = 0;
+    let mut victims = victims.into_iter().peekable();
+    while victims.peek().is_some() {
+        let mut ids = Vec::new();
+        let mut counts = Vec::new();
+        let mut size = 0;
+        // An oversized trace gets a batch of its own.
+        while let Some((id, spans)) =
+            victims.next_if(|(_, n)| size == 0 || size + n <= policy.batch)
+        {
+            ids.push(id);
+            counts.push(spans);
+            size += spans;
+        }
+        // Defer traces that received more spans since we planned the sweep.
+        total += sqlx::query(
+            "with selected as materialized (
+                select v.id from unnest($2::text[], $3::bigint[]) as v(id, expected)
+                where v.expected = (select count(*) from trace_spans where project_id=$1 and trace_id=v.id)
+            )
+            delete from trace_spans s using selected where s.project_id=$1 and s.trace_id=selected.id",
+        )
+        .bind(project)
+        .bind(ids)
+        .bind(counts)
+        .execute(db)
+        .await?
+        .rows_affected();
+    }
+    Ok(total)
 }
 
 /// Drops tag values not seen since the cutoff. This is also the erasure path for the user
@@ -388,8 +443,7 @@ async fn sweep_notifications(db: &PgPool, batch: i64) -> AppResult<u64> {
 /// is a capacity problem, not a reason to take the process down.
 pub fn spawn(db: PgPool, policy: Policy, every: Duration) {
     if policy.disabled() {
-        tracing::info!("retention disabled; events are kept indefinitely");
-        return;
+        tracing::info!("event retention disabled, trace retention still active");
     }
 
     tracing::info!(
@@ -402,6 +456,7 @@ pub fn spawn(db: PgPool, policy: Policy, every: Duration) {
         loop {
             match sweep(&db, &policy).await {
                 Ok(swept) if swept.total() > 0 => tracing::info!(
+                    trace_spans = swept.trace_spans,
                     events_by_age = swept.events_by_age,
                     events_by_quota = swept.events_by_quota,
                     notifications = swept.notifications,

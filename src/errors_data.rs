@@ -404,6 +404,32 @@ pub async fn release_health(
         .collect())
 }
 
+pub async fn trace_endpoint(_user: &LoggedInData, slug: &str) -> Result<String, AppError> {
+    let project = get_project(Reader::User, slug.to_string()).await?;
+    let base = thermite().config.base_url.trim_end_matches('/');
+    Ok(format!("{base}/api/{}/otlp/v1/traces", project.id))
+}
+
+pub async fn recent_traces(
+    _user: &LoggedInData,
+    slug: &str,
+    failed: bool,
+) -> Result<Vec<thermite_core::api::traces::Summary>, AppError> {
+    thermite_core::api::traces::recent(&thermite().db, slug, failed, None)
+        .await
+        .map_err(app_error)
+}
+
+pub async fn get_trace(
+    _user: &LoggedInData,
+    slug: &str,
+    id: &str,
+) -> Result<thermite_core::api::traces::Trace, AppError> {
+    thermite_core::api::traces::get(&thermite().db, slug, id)
+        .await
+        .map_err(app_error)
+}
+
 pub async fn issue_detail(reader: Reader, id: i64) -> Result<IssueDetail, AppError> {
     let state = thermite();
     let detail = thermite_core::api::issues::detail_of(&state.db, id)
@@ -418,7 +444,7 @@ pub async fn issue_detail(reader: Reader, id: i64) -> Result<IssueDetail, AppErr
     Ok(IssueDetail {
         id: detail.issue.id,
         project_slug: slug,
-        title: detail.issue.title,
+        title: crate::models::errors::display_title(detail.issue.title),
         culprit: detail.issue.culprit,
         level: detail.issue.level,
         status: detail.issue.status,

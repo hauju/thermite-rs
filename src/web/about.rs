@@ -1,5 +1,6 @@
 //! `/about`: who builds Thermite, where the name comes from, and what it stands for.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     asset::{Asset, asset},
@@ -39,7 +40,7 @@ const WHY: [(&str, IconData, &str, &str); 3] = [
 ];
 
 #[page]
-async fn about() -> Result<impl View> {
+async fn about(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         site_shell(
             title: "About Thermite — Meet the founder",
@@ -178,7 +179,7 @@ async fn about() -> Result<impl View> {
 }
 
 #[component]
-async fn eyebrow(text: &'static str) -> Result<impl View> {
+async fn eyebrow(cx: &Cx, text: &'static str) -> Result<impl View> {
     Ok(view! {
         <span
             class="block text-xs font-mono uppercase tracking-[0.2em] text-muted mb-4"
@@ -191,7 +192,7 @@ async fn eyebrow(text: &'static str) -> Result<impl View> {
 /// The name and the mark. Goldschmidt's reaction is the metaphor the whole product is named
 /// after, and the pun on the language is the part nobody needs explained.
 #[component]
-async fn name_story() -> Result<impl View> {
+async fn name_story(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <section class="container mx-auto px-4 pb-16 max-w-6xl">
             <div class="grid lg:grid-cols-2 gap-12 items-center">

@@ -21,6 +21,7 @@ mod settings;
 mod site;
 mod ui;
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     asset::{AssetBundle, RouterBuilderAssetExt},
@@ -28,7 +29,7 @@ use topcoat::{
         Router, RouterBuilderDiscoverExt, Slot, StatusCode, error::NotFoundError, layout,
         module_router, not_found,
     },
-    runtime::RouterBuilderRuntimeExt,
+    runtime::RuntimeLayer,
     view::{View, error_boundary, view},
 };
 
@@ -42,7 +43,7 @@ pub fn router() -> Router {
         .discover()
         .assets(AssetBundle::load().expect("Asset bundle; run `topcoat asset bundle`"))
         // After the app's own layers: the runtime turns reruns into GETs.
-        .runtime()
+        .layer(RuntimeLayer::new())
         .build()
 }
 
@@ -50,7 +51,7 @@ pub fn router() -> Router {
 not_found!("/");
 
 #[layout]
-async fn root(slot: Slot<'_>) -> Result<impl View> {
+async fn root(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
     Ok(view! {
         error_boundary(
             fallback: |error| {

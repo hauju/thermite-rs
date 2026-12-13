@@ -5,6 +5,7 @@
 //! both for one property, because scrapers take the first occurrence and a site-wide default
 //! would override the page.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     view::{View, component, view},
@@ -39,7 +40,7 @@ pub fn origin() -> String {
 /// the demo instance, so these tags are identical on every instance and only the server knows
 /// which card it hands out.
 #[component]
-pub async fn share_meta() -> Result<impl View> {
+pub async fn share_meta(cx: &Cx) -> Result<impl View> {
     let image = format!("{}/og.png?v={SHARE_IMAGE_VERSION}", origin());
     let alt = "Thermite: the error tracker your agent works in";
     Ok(view! {
@@ -61,7 +62,12 @@ pub async fn share_meta() -> Result<impl View> {
 /// A public page's description and URL, for search results and the share card. The canonical
 /// follows `BASE_URL`, so every instance — the demo included — canonicalises itself.
 #[component]
-pub async fn page_meta(#[into] title: String, description: &str, path: &str) -> Result<impl View> {
+pub async fn page_meta(
+    cx: &Cx,
+    #[into] title: String,
+    description: &str,
+    path: &str,
+) -> Result<impl View> {
     let url = format!("{}{path}", origin());
     Ok(view! {
         <meta name="description" content=(description)>
@@ -75,7 +81,7 @@ pub async fn page_meta(#[into] title: String, description: &str, path: &str) -> 
 /// Structured data for the pages a search engine may show a rich result for. Script bodies are
 /// written verbatim, so `</` is escaped the way JSON allows and no value can close the tag.
 #[component]
-pub async fn json_ld(data: serde_json::Value) -> Result<impl View> {
+pub async fn json_ld(cx: &Cx, data: serde_json::Value) -> Result<impl View> {
     let json = data.to_string().replace("</", "<\\/");
     Ok(view! {
         <script type="application/ld+json">

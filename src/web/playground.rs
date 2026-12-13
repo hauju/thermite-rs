@@ -55,7 +55,7 @@ pub async fn playground(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: "Playground",
-            <div class="max-w-4xl mx-auto">
+            <div class="max-w-4xl">
                 <h1 class="text-2xl font-semibold mb-1">"Playground"</h1>
                 <p class="text-muted mb-6">
                     "Raise synthetic errors to fill a project with realistic data. Each button posts a real envelope to this instance's own ingest endpoint using the project's DSN, so a successful send also proves ingest works."

@@ -3,6 +3,7 @@
 
 use topcoat::{
     Result,
+    asset::{Asset, asset, asset_config},
     context::Cx,
     router::{error::redirect, page, query_params},
     view::{View, view},
@@ -10,6 +11,10 @@ use topcoat::{
 
 use super::ctx::user;
 use super::ui::document;
+
+/// Content-hashed, so a browser that cached another app's `/icons/icon-192.png` on the same
+/// origin (every dev server is `localhost:3000`) still gets the thermite mark.
+const LOGO: Asset = asset!("assets/mark.svg");
 
 #[query_params]
 struct LoginQuery {
@@ -44,13 +49,14 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     if crate::errors_data::demo_autologin() {
         return Err(redirect("/demo").into());
     }
+    let logo = asset_config(cx).resolve(cx, LOGO);
     Ok(view! {
         document(
             title: "Sign in",
             auth::topcoat::local_login_page(
                 redirect_url: &redirect_url,
                 app_name: Some("Thermite".to_owned()),
-                logo_src: Some("/icons/icon-192.png".to_owned())
+                logo_src: Some(logo)
             )
         )
     })

@@ -84,7 +84,7 @@ pub fn decode(body: &[u8]) -> Result<Vec<Group>, ParseError> {
 /// Every length-delimited field carrying `tag`, in order, at most `budget` of them.
 ///
 /// Returning `Bytes` rather than a slice keeps this a refcount bump per field instead of a copy.
-fn fields(buf: &mut Bytes, tag: u32, budget: usize) -> Result<Vec<Bytes>, ParseError> {
+pub(super) fn fields(buf: &mut Bytes, tag: u32, budget: usize) -> Result<Vec<Bytes>, ParseError> {
     Ok(tagged_fields(buf, budget)?
         .into_iter()
         .filter(|(found, _)| *found == tag)
@@ -94,7 +94,10 @@ fn fields(buf: &mut Bytes, tag: u32, budget: usize) -> Result<Vec<Bytes>, ParseE
 
 /// Every length-delimited field, with its tag. Fields of any other wire type are skipped, which is
 /// what makes an unknown scalar added to a future version of the schema harmless.
-fn tagged_fields(buf: &mut Bytes, budget: usize) -> Result<Vec<(u32, Bytes)>, ParseError> {
+pub(super) fn tagged_fields(
+    buf: &mut Bytes,
+    budget: usize,
+) -> Result<Vec<(u32, Bytes)>, ParseError> {
     let context = DecodeContext::default();
     let mut found = Vec::new();
 
@@ -138,7 +141,7 @@ fn record_from(message: LogRecordMessage) -> Record {
     }
 }
 
-fn hex(bytes: &[u8]) -> Option<String> {
+pub(super) fn hex(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() {
         return None;
     }
@@ -146,9 +149,9 @@ fn hex(bytes: &[u8]) -> Option<String> {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct ResourceMessage {
+pub(super) struct ResourceMessage {
     #[prost(message, repeated, tag = "1")]
-    attributes: Vec<KeyValueMessage>,
+    pub(super) attributes: Vec<KeyValueMessage>,
 }
 
 #[derive(Clone, PartialEq, Message)]

@@ -44,6 +44,7 @@ const GEIST_MONO: Font = font! {
 /// `<html>` with the shared head. `head` adds page-specific tags.
 #[component]
 pub async fn document(
+    cx: &Cx,
     #[into] title: String,
     #[default] head: Child<'_>,
     #[default] child: Child<'_>,
@@ -85,7 +86,7 @@ pub async fn document(
                 topcoat::runtime::script()
                 topcoat::dev::script()
                 (head)
-                umami_tag()
+                super::analytics::tracker()
             </head>
             <body>
                 mark_defs()
@@ -93,23 +94,6 @@ pub async fn document(
                 flash_toast()
             </body>
         </html>
-    })
-}
-
-/// The self-hosted Umami tracker, last in `<head>`, when a website id is configured. Unset, no
-/// tag at all: the image is public, so an instance nobody configured must phone nowhere. The id
-/// is validated where it is read (`config::umami_website_id`). Served same-origin, because
-/// `umami.*` hostnames sit on the ad-block lists and a blocked tag fails invisibly.
-#[component]
-pub(super) async fn umami_tag() -> Result<impl View> {
-    let id = crate::server::state::AppState::global()
-        .config
-        .umami_website_id
-        .clone();
-    Ok(view! {
-        if let Some(id) = id {
-            <script defer=(true) src="/stats.js" data-website-id=(id)></script>
-        }
     })
 }
 
@@ -167,7 +151,7 @@ async fn flash_toast(cx: &Cx) -> Result<impl View> {
 /// inside the `lg:hidden` mobile navbar — so the sidebar mark rendered fully invisible. One defs
 /// block in an always-rendered 0x0 SVG cannot be hidden by any layout state.
 #[component]
-async fn mark_defs() -> Result<impl View> {
+async fn mark_defs(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -198,7 +182,7 @@ async fn mark_defs() -> Result<impl View> {
 /// dissolved into the page. The ember rim is the only thing giving it an edge on a light
 /// background; do not collapse it back to `tm-core`.
 #[component]
-pub async fn mark(#[default] size: Option<u32>) -> Result<impl View> {
+pub async fn mark(cx: &Cx, #[default] size: Option<u32>) -> Result<impl View> {
     let size = size.unwrap_or(24).to_string();
     Ok(view! {
         <svg
@@ -228,7 +212,7 @@ pub async fn mark(#[default] size: Option<u32>) -> Result<impl View> {
 
 /// The wordmark: mark plus name.
 #[component]
-pub async fn brand(#[default] href: Option<&str>) -> Result<impl View> {
+pub async fn brand(cx: &Cx, #[default] href: Option<&str>) -> Result<impl View> {
     Ok(view! {
         <a
             href=(href.unwrap_or("/dashboard"))
@@ -301,11 +285,15 @@ pub async fn app_shell(
                                 )
                             </label>
                         </div>
-                        <div class="flex-1">
-                            <span class="text-base font-semibold">(&title)</span>
-                        </div>
+                        // The brand, not the page title: every page opens on its own H1 right
+                        // below, and an issue's title twice filled half a phone screen.
+                        <div class="flex-1">brand()</div>
                     </div>
-                    <div class="app-surface flex-1 p-4 lg:p-8 lg:mt-2">(child)</div>
+                    // One content column for every page, so headings line up from page to page; a form
+                    // page narrows itself inside it, left-aligned.
+                    <div class="app-surface flex-1 p-4 lg:p-8 lg:mt-2">
+                        <div class="max-w-6xl mx-auto w-full">(child)</div>
+                    </div>
                 </div>
                 <div class="drawer-side z-40">
                     <label for="dashboard-drawer" class="drawer-overlay"></label>
@@ -380,7 +368,7 @@ pub async fn app_shell(
 /// otherwise trap a fixed overlay inside its transformed sidebar. Without a script it is still
 /// a GET form to `/jump`; `palette.js` opens it and filters as you type.
 #[component]
-async fn palette(projects: &[crate::models::errors::ProjectSummary]) -> Result<impl View> {
+async fn palette(cx: &Cx, projects: &[crate::models::errors::ProjectSummary]) -> Result<impl View> {
     Ok(view! {
         <dialog
             id="palette"
@@ -399,7 +387,7 @@ async fn palette(projects: &[crate::models::errors::ProjectSummary]) -> Result<i
                     <input
                         name="q"
                         class="grow bg-transparent outline-none text-sm"
-                        placeholder="Jump to a project, or an issue id like #42"
+                        placeholder="Jump to a project, a page, or an issue id like #42"
                         autocomplete="off"
                         aria-label="Jump to"
                     >
@@ -427,13 +415,28 @@ async fn palette(projects: &[crate::models::errors::ProjectSummary]) -> Result<i
                             </a>
                         </li>
                     }
+                    for (name, href) in super::jump::PAGES {
+                        <li>
+                            <a
+                                href=(href)
+                                data-palette-project=""
+                                data-page=""
+                                data-name=(name.to_lowercase())
+                                data-slug=""
+                                hidden=(true)
+                            >
+                                <span>(name)</span>
+                                <span class="text-xs text-muted">"page"</span>
+                            </a>
+                        </li>
+                    }
                 </ul>
                 <div
                     class="px-4 pb-4 text-sm text-muted text-center"
                     hidden=(true)
                     data-palette-empty=""
                 >
-                    "No project matches. Type an issue id to open it directly."
+                    "Nothing matches. Type an issue id to open it directly."
                 </div>
                 <div
                     class="flex gap-3 px-4 py-2 border-t border-base-300 text-xs text-subtle"
@@ -457,7 +460,7 @@ async fn palette(projects: &[crate::models::errors::ProjectSummary]) -> Result<i
 
 /// The account dropdown at the foot of the sidebar.
 #[component]
-async fn user_menu(username: &str, email: &str) -> Result<impl View> {
+async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
     Ok(view! {
         <div class="p-4">
             <div class="dropdown dropdown-top w-full">
@@ -542,7 +545,7 @@ async fn nav_item(
 
 /// A coloured initial, hued from the name so each person keeps one colour.
 #[component]
-pub async fn avatar(name: &str) -> Result<impl View> {
+pub async fn avatar(cx: &Cx, name: &str) -> Result<impl View> {
     let initial = name
         .chars()
         .next()
@@ -573,7 +576,11 @@ fn hue_for(s: &str) -> u32 {
 
 /// A copy-to-clipboard button for a value shown beside it (`shell.js` does the copying).
 #[component]
-pub async fn copy_button(value: &str, #[default] label: Option<&str>) -> Result<impl View> {
+pub async fn copy_button(
+    cx: &Cx,
+    value: &str,
+    #[default] label: Option<&str>,
+) -> Result<impl View> {
     Ok(view! {
         <button
             type="button"
@@ -588,7 +595,7 @@ pub async fn copy_button(value: &str, #[default] label: Option<&str>) -> Result<
 }
 
 #[component]
-pub async fn not_found_page() -> Result<impl View> {
+pub async fn not_found_page(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         document(
             title: "Page not found",

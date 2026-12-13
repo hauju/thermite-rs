@@ -50,7 +50,7 @@ pub static DOCS: LazyLock<DocsRegistry> = LazyLock::new(|| {
 });
 
 #[route(GET "/docs-kit.css")]
-async fn stylesheet() -> Result<impl IntoResponse> {
+async fn stylesheet(cx: &Cx) -> Result<impl IntoResponse> {
     Ok((
         [(
             header::CONTENT_TYPE,
@@ -62,7 +62,7 @@ async fn stylesheet() -> Result<impl IntoResponse> {
 
 /// `/docs` itself has no page; send it to the first one.
 #[route(GET)]
-async fn index() -> Result<SeeOther> {
+async fn index(cx: &Cx) -> Result<SeeOther> {
     Err(redirect(format!("/docs/{DEFAULT_PATH}")).into())
 }
 
@@ -81,7 +81,7 @@ async fn search(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn search_document(query: &str) -> Result<impl View> {
+async fn search_document(cx: &Cx, query: &str) -> Result<impl View> {
     Ok(view! {
         document(
             theme: DOCS.theme.as_ref(),
@@ -92,7 +92,7 @@ async fn search_document(query: &str) -> Result<impl View> {
 }
 
 #[component]
-async fn docs_document(path: &str) -> Result<impl View> {
+async fn docs_document(cx: &Cx, path: &str) -> Result<impl View> {
     let title = DOCS.get_page_title(path);
     // A page without a frontmatter description gets the site's rather than a blank subtitle
     // under its card.
@@ -129,6 +129,7 @@ async fn docs_document(path: &str) -> Result<impl View> {
 
 #[component]
 async fn document(
+    cx: &Cx,
     theme: Option<&ThemeConfig>,
     head: Child<'_>,
     child: Child<'_>,

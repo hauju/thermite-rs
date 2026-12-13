@@ -1,6 +1,7 @@
 //! `/`: the landing page. Only rendered where `THERMITE_SITE` is set; elsewhere the router sends
 //! `/` to the dashboard before this runs.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     asset::{Asset, asset},
@@ -17,7 +18,7 @@ use crate::errors_data::demo_link;
 use crate::waitlist::waitlist_open;
 
 // `home.rs` serves `/` itself rather than `/home`.
-segment!(kind = Group);
+segment!(kind: Group);
 
 /// The issue page of a real instance, captured at 1440x900 in the dark theme. Its intrinsic size
 /// is on the tag so the hero does not reflow when it decodes.
@@ -105,7 +106,7 @@ const FEATURES: [(IconData, &str, &str); 6] = [
 ];
 
 #[page]
-async fn home() -> Result<impl View> {
+async fn home(cx: &Cx) -> Result<impl View> {
     let demo = demo_link();
     // While hosted signup is behind the waitlist, the form takes the primary spot: a "Get
     // Started" that ends at a closed registration is worse than none.
@@ -304,7 +305,11 @@ async fn home() -> Result<impl View> {
 }
 
 #[component]
-async fn section_heading(title: &'static str, subtitle: &'static str) -> Result<impl View> {
+async fn section_heading(
+    cx: &Cx,
+    title: &'static str,
+    subtitle: &'static str,
+) -> Result<impl View> {
     Ok(view! {
         <div class="text-center mb-8">
             <h2 class="text-2xl sm:text-3xl font-semibold tracking-tight">(title)</h2>
@@ -316,7 +321,12 @@ async fn section_heading(title: &'static str, subtitle: &'static str) -> Result<
 /// "Get Started" unless the waitlist holds that spot, the live demo when there is one, and the
 /// docs.
 #[component]
-async fn calls_to_action(demo: Option<&str>, waitlist: bool, docs: bool) -> Result<impl View> {
+async fn calls_to_action(
+    cx: &Cx,
+    demo: Option<&str>,
+    waitlist: bool,
+    docs: bool,
+) -> Result<impl View> {
     Ok(view! {
         <div
             class="landing-hero-rise hero-delay-4 flex flex-col sm:flex-row items-center justify-center gap-3"

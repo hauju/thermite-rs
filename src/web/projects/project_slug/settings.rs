@@ -9,12 +9,12 @@ use topcoat::{
     router::{
         content::Form,
         error::{SeeOther, see_other},
-        page, path_param, route,
+        page, route,
     },
     view::{View, ViewExt, component, view},
 };
 
-use super::ProjectSlug;
+use super::project_slug;
 use crate::errors_data::{
     Reader, create_project_key, delete_project, delete_project_key, get_project, rename_project,
     set_alert_routing, set_repo_url,
@@ -32,12 +32,12 @@ fn back(slug: &str) -> String {
 #[page]
 pub async fn settings(cx: &Cx) -> Result<impl View> {
     require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     let project = get_project(Reader::User, slug).await.web()?;
     Ok(view! {
         app_shell(
             title: format!("{} settings", project.name),
-            <div class="max-w-2xl mx-auto">
+            <div class="max-w-3xl">
                 <div class="mb-6">
                     <div class="text-xs text-muted mb-1">
                         <a href="/projects" class="hover:text-primary">"Projects"</a>
@@ -61,6 +61,7 @@ pub async fn settings(cx: &Cx) -> Result<impl View> {
 
 #[component]
 async fn card(
+    cx: &Cx,
     title: &'static str,
     #[default] danger: bool,
     #[default] child: topcoat::view::Child<'_>,
@@ -91,7 +92,7 @@ async fn card(
 
 /// Display name. The slug stays fixed — it lives in every configured DSN and API path.
 #[component]
-async fn general_card(project: &ProjectSummary) -> Result<impl View> {
+async fn general_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let action = format!("/projects/{}/settings/name", project.slug);
     Ok(view! {
         card(
@@ -123,7 +124,7 @@ async fn general_card(project: &ProjectSummary) -> Result<impl View> {
 
 /// The repository a triaging agent opens its pull request against.
 #[component]
-async fn repository_card(project: &ProjectSummary) -> Result<impl View> {
+async fn repository_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let action = format!("/projects/{}/settings/repo", project.slug);
     Ok(view! {
         card(
@@ -149,7 +150,7 @@ async fn repository_card(project: &ProjectSummary) -> Result<impl View> {
 
 /// Where this project's alerts go, overriding the instance-wide recipients.
 #[component]
-async fn alert_routing_card(project: &ProjectSummary) -> Result<impl View> {
+async fn alert_routing_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let action = format!("/projects/{}/settings/alerts", project.slug);
     Ok(view! {
         card(
@@ -186,7 +187,7 @@ async fn alert_routing_card(project: &ProjectSummary) -> Result<impl View> {
 
 /// The default DSN plus the labeled component keys, with mint and revoke.
 #[component]
-async fn keys_card(project: &ProjectSummary) -> Result<impl View> {
+async fn keys_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let add = format!("/projects/{}/settings/keys", project.slug);
     let revoke = format!("/projects/{}/settings/keys/revoke", project.slug);
     Ok(view! {
@@ -233,12 +234,12 @@ async fn keys_card(project: &ProjectSummary) -> Result<impl View> {
                     <form method="post" action=(add) class="flex gap-2">
                         <input
                             name="label"
-                            class="input input-xs w-44"
+                            class="input input-sm w-44"
                             placeholder="component (e.g. worker)"
                             aria-label="Component label"
                             required=(true)
                         >
-                        <button class="btn btn-xs btn-outline" type="submit">
+                        <button class="btn btn-sm btn-outline" type="submit">
                             "Add key"
                         </button>
                     </form>
@@ -251,7 +252,7 @@ async fn keys_card(project: &ProjectSummary) -> Result<impl View> {
 /// Deletion, gated on typing the slug — a click on the wrong card must not be able to do this.
 /// The browser checks the pattern before submitting, and the server checks it again.
 #[component]
-async fn danger_zone(project: &ProjectSummary) -> Result<impl View> {
+async fn danger_zone(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let action = format!("/projects/{}/settings/delete", project.slug);
     Ok(view! {
         card(
@@ -302,7 +303,7 @@ struct Name {
 #[route(POST "./name")]
 async fn name(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     let outcome = rename_project(user, slug.clone(), form.name.trim().to_string())
         .await
         .map(|()| "Name saved".to_string());
@@ -318,7 +319,7 @@ struct Repo {
 #[route(POST "./repo")]
 async fn repo(cx: &Cx, Form(form): Form<Repo>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     let outcome = set_repo_url(user, slug.clone(), form.repo_url.trim().to_string())
         .await
         .map(|()| "Repository saved".to_string());
@@ -335,7 +336,7 @@ struct Alerts {
 #[route(POST "./alerts")]
 async fn alerts(cx: &Cx, Form(form): Form<Alerts>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     let outcome = set_alert_routing(
         user,
         slug.clone(),
@@ -355,7 +356,7 @@ struct Label {
 #[route(POST "./keys")]
 async fn add_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     let outcome = create_project_key(user, slug.clone(), form.label.trim().to_string())
         .await
         .map(|key| format!("Created component key {}", key.label));
@@ -365,7 +366,7 @@ async fn add_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
 #[route(POST "./keys/revoke")]
 async fn revoke_key(cx: &Cx, Form(form): Form<Label>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     let outcome = delete_project_key(user, slug.clone(), form.label.clone())
         .await
         .map(|()| format!("Revoked key {}", form.label));
@@ -380,7 +381,7 @@ struct Confirm {
 #[route(POST "./delete")]
 async fn delete(cx: &Cx, Form(form): Form<Confirm>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     if form.confirm != slug {
         let refused = Err(AppError::Validation(
             "Type the project's slug to delete it.".into(),

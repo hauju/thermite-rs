@@ -14,7 +14,7 @@ use topcoat::{
     router::{
         content::Form,
         error::{SeeOther, forbidden, redirect},
-        module_param, page, path_param, query_params, route,
+        module_param, page, query_params, route,
     },
     view::{View, ViewExt, component, view},
 };
@@ -33,7 +33,7 @@ use crate::web::ctx::{WebResultExt, done, reader, require_user, sign_in_url};
 use crate::web::lucide;
 use crate::web::ui::app_shell;
 
-module_param!(pub issue_id: i64, error = bad_request);
+module_param!(pub issue_id: i64 else bad_request);
 
 const ISSUE_JS: Asset = asset!("assets/js/issue.js");
 
@@ -44,7 +44,7 @@ struct EventQuery {
 
 #[page]
 pub async fn issue(cx: &Cx) -> Result<impl View> {
-    let id = *path_param::<IssueId>(cx)?;
+    let id = *issue_id(cx)?;
     let reader = reader(cx).await;
     // A visitor reads the demo project's issues; any other is a sign-in for them, and a 403 for
     // someone already signed in.
@@ -103,7 +103,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: detail.title.clone(),
-            <div class="max-w-7xl mx-auto w-full flex flex-col gap-6">
+            <div class="flex flex-col gap-6">
                 <div>
                     <a
                         href=(&board)
@@ -187,7 +187,11 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                                             class="btn btn-sm btn-outline"
                                             title="Stays resolved while the current release is still deployed; reopens only if a newer release throws it"
                                         >
-                                            "Resolve until next release"
+                                            // Shorter on a phone, so the actions fit one row.
+                                            <span class="sm:hidden">"Until next release"</span>
+                                            <span class="hidden sm:inline">
+                                                "Resolve until next release"
+                                            </span>
                                         </button>
                                     }
                                 }
@@ -310,6 +314,14 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                                         issue_id: id
                                     )
                                 }
+                                if can_write && let Some(trace) = &event.trace_id {
+                                    <a
+                                        class="link text-sm"
+                                        href=(format!("{board}/traces?trace={trace}"))
+                                    >
+                                        "View trace"
+                                    </a>
+                                }
                                 event_view(
                                     event: event,
                                     repo_url: detail.repo_url.as_deref()
@@ -363,7 +375,7 @@ struct Status {
 #[route(POST "./status")]
 async fn status_change(cx: &Cx, Form(form): Form<Status>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let id = *path_param::<IssueId>(cx)?;
+    let id = *issue_id(cx)?;
     let back = format!("/issues/{id}");
     let (status, in_next_release) = match form.action.as_str() {
         "resolve" => ("resolved", false),
@@ -394,7 +406,7 @@ struct Note {
 #[route(POST "./note")]
 async fn note(cx: &Cx, Form(form): Form<Note>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let id = *path_param::<IssueId>(cx)?;
+    let id = *issue_id(cx)?;
     let back = format!("/issues/{id}#analysis");
     let outcome = if form.text.trim().is_empty() {
         Err(AppError::Validation("A note needs some text.".into()))
@@ -407,7 +419,7 @@ async fn note(cx: &Cx, Form(form): Form<Note>) -> Result<SeeOther> {
 }
 
 #[component]
-async fn section_title(text: &'static str) -> Result<impl View> {
+async fn section_title(cx: &Cx, text: &'static str) -> Result<impl View> {
     Ok(view! {
         <h2 class="text-xs font-medium uppercase tracking-wide text-muted mb-2">
             (text)
@@ -417,7 +429,7 @@ async fn section_title(text: &'static str) -> Result<impl View> {
 
 /// A plain `#anchor`; issue.js sets `aria-current` on the one in view.
 #[component]
-async fn jump_link(target: &'static str, label: &'static str) -> Result<impl View> {
+async fn jump_link(cx: &Cx, target: &'static str, label: &'static str) -> Result<impl View> {
     let href = format!("#{target}");
     Ok(view! {
         <a
@@ -432,6 +444,7 @@ async fn jump_link(target: &'static str, label: &'static str) -> Result<impl Vie
 
 #[component]
 async fn fact(
+    cx: &Cx,
     label: &'static str,
     value: String,
     #[default] title: Option<String>,
@@ -445,7 +458,7 @@ async fn fact(
 }
 
 #[component]
-async fn activity_line(row: &ActivityRow) -> Result<impl View> {
+async fn activity_line(cx: &Cx, row: &ActivityRow) -> Result<impl View> {
     let dot = format!(
         "absolute left-0 top-[0.85rem] w-[7px] h-[7px] rounded-full {}",
         row.dot
@@ -472,7 +485,7 @@ async fn activity_line(row: &ActivityRow) -> Result<impl View> {
 /// Every value links to the board filtered by it: "every event has server_name=web-3" is a
 /// diagnosis, and "what else is web-3 throwing" is the next question.
 #[component]
-async fn tags_section(tags: &[IssueTag], project_slug: &str) -> Result<impl View> {
+async fn tags_section(cx: &Cx, tags: &[IssueTag], project_slug: &str) -> Result<impl View> {
     // The list arrives ordered by key, so consecutive rows with the same key form one group.
     let mut groups: Vec<(&str, Vec<&IssueTag>)> = Vec::new();
     for tag in tags {
@@ -555,7 +568,7 @@ async fn tags_section(tags: &[IssueTag], project_slug: &str) -> Result<impl View
 
 /// A release name in mono, linked to its commit page when it names a revision in the repository.
 #[component]
-async fn release_ref(release: &str, href: Option<&str>) -> Result<impl View> {
+async fn release_ref(cx: &Cx, release: &str, href: Option<&str>) -> Result<impl View> {
     Ok(view! {
         if let Some(url) = href {
             <a
@@ -578,6 +591,7 @@ async fn release_ref(release: &str, href: Option<&str>) -> Result<impl View> {
 /// action.
 #[component]
 async fn regression_range(
+    cx: &Cx,
     good: &str,
     bad: Option<&str>,
     repo_url: Option<&str>,
@@ -628,7 +642,7 @@ async fn regression_range(
 
 /// One textarea and a button. Kept deliberately smaller than the agent cards around it.
 #[component]
-async fn note_form(issue_id: i64) -> Result<impl View> {
+async fn note_form(cx: &Cx, issue_id: i64) -> Result<impl View> {
     let action = format!("/issues/{issue_id}/note");
     Ok(view! {
         <form
@@ -657,7 +671,7 @@ async fn note_form(issue_id: i64) -> Result<impl View> {
 }
 
 #[component]
-async fn analysis_card(analysis: &Analysis) -> Result<impl View> {
+async fn analysis_card(cx: &Cx, analysis: &Analysis) -> Result<impl View> {
     let confidence = analysis.confidence.as_deref().unwrap_or_default();
     let confidence_class = format!(
         "badge badge-sm badge-outline {}",
@@ -791,6 +805,7 @@ async fn analysis_card(analysis: &Analysis) -> Result<impl View> {
 /// starts — it is the first event after the fix — and the latest is what the page opens on.
 #[component]
 async fn event_nav(
+    cx: &Cx,
     refs: &[EventRef],
     total: i64,
     position: usize,
@@ -816,8 +831,16 @@ async fn event_nav(
         <div
             class="flex items-center gap-x-3 gap-y-2 flex-wrap text-sm rounded-xl border border-base-300 bg-base-200/60 px-4 py-2"
         >
+            // Named for where it sits, so a greyed-out "Latest" beside "1 of 49" does not read as
+            // a step that is missing.
             <span class="font-medium tabular-nums">
-                (format!("Event {} of {count}", position + 1))
+                (if position == 0 {
+                    format!("Latest event · 1 of {count}")
+                } else if position >= last {
+                    format!("Oldest event · {count} of {count}")
+                } else {
+                    format!("Event {} of {count}", position + 1)
+                })
             </span>
             // Retention has dropped the rest; the counter on the issue is the full history.
             if total > count as i64 {
@@ -851,7 +874,7 @@ async fn event_nav(
 }
 
 #[component]
-async fn event_view(event: &EventDetail, repo_url: Option<&str>) -> Result<impl View> {
+async fn event_view(cx: &Cx, event: &EventDetail, repo_url: Option<&str>) -> Result<impl View> {
     // Frames link into the repository only at a revision that exists there, so a version string
     // as the release means no links rather than links to `main` that may have moved since.
     let links = SourceLinks::new(repo_url, event.release.as_deref());
@@ -971,6 +994,7 @@ fn group_frames<'a>(frames: impl Iterator<Item = &'a Frame>) -> Vec<FrameGroup<'
 
 #[component]
 async fn exception_view(
+    cx: &Cx,
     exception: &ExceptionValue,
     links: Option<&SourceLinks>,
 ) -> Result<impl View> {
@@ -1028,7 +1052,7 @@ async fn exception_view(
 }
 
 #[component]
-async fn frame_view(frame: &Frame, links: Option<&SourceLinks>) -> Result<impl View> {
+async fn frame_view(cx: &Cx, frame: &Frame, links: Option<&SourceLinks>) -> Result<impl View> {
     // App frames carry an accent bar and full-strength text; library frames are dimmed so the
     // reader's eye lands on their own code.
     let (accent, emphasis) = if frame.in_app {
@@ -1126,7 +1150,7 @@ async fn frame_view(frame: &Frame, links: Option<&SourceLinks>) -> Result<impl V
 /// `event_at` is the error's own timestamp: each crumb shows its distance from it, since "-1.2s
 /// before the crash" is what the trail is for, and a clock time makes the reader subtract.
 #[component]
-async fn breadcrumb_row(crumb: &Breadcrumb, event_at: &str) -> Result<impl View> {
+async fn breadcrumb_row(cx: &Cx, crumb: &Breadcrumb, event_at: &str) -> Result<impl View> {
     let dot = match crumb.level.as_deref() {
         Some("fatal") | Some("error") => "bg-error",
         Some("warning") => "bg-warning",
@@ -1169,7 +1193,7 @@ async fn breadcrumb_row(crumb: &Breadcrumb, event_at: &str) -> Result<impl View>
 }
 
 #[component]
-async fn context_card(group: &ContextGroup) -> Result<impl View> {
+async fn context_card(cx: &Cx, group: &ContextGroup) -> Result<impl View> {
     Ok(view! {
         <div class="card bg-base-200 card-elevated">
             <div class="card-body p-4 gap-2">

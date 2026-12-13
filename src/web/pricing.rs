@@ -6,6 +6,7 @@
 //! one number: four stops pick a volume and the plan that fits lights up. The stops are radio
 //! inputs and the highlight is CSS (`has-[…:checked]`), so it works with no script.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     icon::icon,
@@ -124,7 +125,7 @@ fn ring(stops: &[usize]) -> String {
 }
 
 #[page]
-async fn pricing() -> Result<impl View> {
+async fn pricing(cx: &Cx) -> Result<impl View> {
     let waitlist = waitlist_open();
     // The same three plans as the cards below; keep the two in step. Built outside the view:
     // `topcoat fmt` adds a trailing comma inside a macro call in one, which `json!` rejects.
@@ -274,7 +275,7 @@ async fn pricing() -> Result<impl View> {
 }
 
 #[component]
-async fn plan_card(plan: &Plan, waitlist: bool) -> Result<impl View> {
+async fn plan_card(cx: &Cx, plan: &Plan, waitlist: bool) -> Result<impl View> {
     let class = format!(
         "card card-elevated bg-base-200 h-full relative {}",
         ring(plan.stops)
@@ -349,7 +350,7 @@ async fn plan_card(plan: &Plan, waitlist: bool) -> Result<impl View> {
 }
 
 #[component]
-async fn feature_list(features: &[&'static str]) -> Result<impl View> {
+async fn feature_list(cx: &Cx, features: &[&'static str]) -> Result<impl View> {
     Ok(view! {
         <ul class="flex flex-col gap-2">
             for feature in features {
@@ -368,7 +369,7 @@ async fn feature_list(features: &[&'static str]) -> Result<impl View> {
 /// the point of the card. No stop lands on it: it is the anchor that makes the hosted prices
 /// read as fair.
 #[component]
-async fn self_hosted_card() -> Result<impl View> {
+async fn self_hosted_card(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <div class="card card-elevated bg-base-200 h-full">
             <div class="card-body gap-4">

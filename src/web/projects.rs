@@ -134,7 +134,7 @@ async fn new(cx: &Cx, Form(form): Form<NewProject>) -> Result<SeeOther> {
 }
 
 #[component]
-async fn project_card(project: &ProjectSummary) -> Result<impl View> {
+async fn project_card(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let board = format!("/projects/{}", project.slug);
     let settings = format!("/projects/{}/settings", project.slug);
     let settings_label = format!("Settings for {}", project.name);
@@ -164,10 +164,11 @@ async fn project_card(project: &ProjectSummary) -> Result<impl View> {
                         </div>
                         <a
                             href=(&settings)
-                            class="btn btn-sm btn-ghost btn-square shrink-0"
+                            class="btn btn-sm btn-outline shrink-0"
                             aria-label=(settings_label)
                         >
                             icon(data: lucide::SETTINGS)
+                            <span class="hidden sm:inline">"Settings"</span>
                         </a>
                     </div>
                 </div>
@@ -205,7 +206,7 @@ async fn project_card(project: &ProjectSummary) -> Result<impl View> {
 /// A DSN with its copy button — the one action this page exists for, so it should not require
 /// hand-selecting a long URL.
 #[component]
-pub(super) async fn dsn_row(dsn: &str) -> Result<impl View> {
+pub(super) async fn dsn_row(cx: &Cx, dsn: &str) -> Result<impl View> {
     Ok(view! {
         <div class="flex flex-1 items-center gap-2 min-w-0">
             <code

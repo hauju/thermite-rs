@@ -50,7 +50,7 @@ impl Brand {
 
 /// A brand mark at `1em`, like a Lucide icon beside it.
 #[component]
-pub(super) async fn brand_icon(brand: Brand) -> Result<impl View> {
+pub(super) async fn brand_icon(cx: &Cx, brand: Brand) -> Result<impl View> {
     Ok(view! {
         <svg
             viewBox="0 0 24 24"
@@ -166,7 +166,7 @@ pub async fn site_shell(
 }
 
 #[component]
-async fn nav_link(href: &'static str, label: &'static str) -> Result<impl View> {
+async fn nav_link(cx: &Cx, href: &'static str, label: &'static str) -> Result<impl View> {
     Ok(view! {
         <a
             href=(href)
@@ -179,7 +179,7 @@ async fn nav_link(href: &'static str, label: &'static str) -> Result<impl View> 
 
 /// A brand column plus three link columns, over a bar with the copyright and socials.
 #[component]
-async fn footer() -> Result<impl View> {
+async fn footer(cx: &Cx) -> Result<impl View> {
     let columns: [(&str, &[(&str, &str)]); 3] = [
         (
             "Product",
@@ -290,7 +290,7 @@ async fn footer() -> Result<impl View> {
 /// One question and its answer. Shared by the landing and pricing pages: the two FAQ sections
 /// answer different questions, but a reader moving between them should not see two designs.
 #[component]
-pub async fn faq_card(question: &str, answer: &str) -> Result<impl View> {
+pub async fn faq_card(cx: &Cx, question: &str, answer: &str) -> Result<impl View> {
     Ok(view! {
         <div class="card card-elevated bg-base-200 h-full">
             <div class="card-body gap-2">
@@ -304,7 +304,7 @@ pub async fn faq_card(question: &str, answer: &str) -> Result<impl View> {
 /// Email capture: one field and one button. `back` is the page (and anchor) the answer comes
 /// back to as a flash.
 #[component]
-pub async fn waitlist_form(back: &'static str) -> Result<impl View> {
+pub async fn waitlist_form(cx: &Cx, back: &'static str) -> Result<impl View> {
     Ok(view! {
         <form
             method="post"

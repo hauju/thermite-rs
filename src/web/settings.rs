@@ -47,7 +47,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: "Settings",
-            <div class="max-w-2xl mx-auto flex flex-col gap-6">
+            <div class="max-w-3xl flex flex-col gap-6">
                 <div>
                     <h1 class="text-2xl font-semibold mb-1">"Settings"</h1>
                     <p class="text-muted">"Manage your account settings."</p>
@@ -118,6 +118,7 @@ async fn name(cx: &Cx, Form(form): Form<Name>) -> Result<SeeOther> {
 
 #[component]
 async fn api_keys_card(
+    cx: &Cx,
     keys: &[crate::models::api_key::ApiKeyInfo],
     new_token: Option<&str>,
 ) -> Result<impl View> {
@@ -132,13 +133,15 @@ async fn api_keys_card(
                     <input
                         type="text"
                         name="name"
-                        class="input flex-1"
+                        class="input input-sm flex-1"
                         placeholder="Key name (e.g. CLI)"
                         aria-label="Key name"
                         maxlength="64"
                         required=(true)
                     >
-                    <button type="submit" class="btn btn-primary">"Create"</button>
+                    <button type="submit" class="btn btn-sm btn-primary">
+                        "Create"
+                    </button>
                 </form>
                 // Freshly minted token: shown on this one load, then gone from the session.
                 if let Some(token) = new_token {
@@ -244,7 +247,7 @@ async fn revoke_key(cx: &Cx, Form(form): Form<Id>) -> Result<SeeOther> {
 /// Party, with the RP ID taken from `BASE_URL`'s host, so moving the instance to another
 /// hostname invalidates the passkeys enrolled here.
 #[component]
-async fn passkeys_card(passkeys: &[auth::StoredPasskey]) -> Result<impl View> {
+async fn passkeys_card(cx: &Cx, passkeys: &[auth::StoredPasskey]) -> Result<impl View> {
     Ok(view! {
         <div class="card bg-base-200 card-elevated">
             <div class="card-body">
@@ -263,11 +266,13 @@ async fn passkeys_card(passkeys: &[auth::StoredPasskey]) -> Result<impl View> {
                     <input
                         type="text"
                         name="name"
-                        class="input flex-1"
+                        class="input input-sm flex-1"
                         placeholder="Name this device (e.g. Laptop)"
                         aria-label="Name this device"
                     >
-                    <button type="submit" class="btn btn-primary">"Add passkey"</button>
+                    <button type="submit" class="btn btn-sm btn-primary">
+                        "Add passkey"
+                    </button>
                 </form>
                 <div
                     class="alert alert-error text-sm mb-4 hidden"

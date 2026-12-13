@@ -778,6 +778,8 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         "get_event",
         "project_stats",
         "list_monitors",
+        "get_trace",
+        "list_failed_traces",
         "pending_triage",
         "claim_triage",
         "ack_triage",
@@ -788,6 +790,82 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
             names.contains(&expected),
             "missing {expected}: got {names:?}"
         );
+    }
+}
+
+#[sqlx::test]
+async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool) {
+    use serde_json::json;
+    let token = seed_key(&pool).await;
+    let key = "a".repeat(32);
+    let id: i64 = sqlx::query_scalar(
+        "insert into projects (slug,name,public_key) values ('crew','Crew',$1) returning id",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("insert into project_keys (project_id, public_key) values ($1,$2)")
+        .bind(id)
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let base = serve(pool).await;
+    let trace = "1".repeat(32);
+    let res = client()
+        .post(format!("{base}/api/{id}/otlp/v1/traces"))
+        .bearer_auth(&key)
+        .json(&json!({"resourceSpans":[{"scopeSpans":[{"spans":[{
+            "traceId":trace,"spanId":"2".repeat(16),"name":"oxidt.ci.attempt",
+            "startTimeUnixNano":"100","endTimeUnixNano":"150","status":{"code":2}
+        }]}]}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let url = format!("{base}/api/v1/projects/crew/traces/{trace}");
+    assert_eq!(
+        client()
+            .get(&url)
+            .bearer_auth(key)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(
+        client()
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let session = mcp_handshake(&base, &token, "2025-06-18").await;
+    for (name, args) in [
+        ("list_failed_traces", json!({"project":"crew"})),
+        ("get_trace", json!({"project":"crew","trace_id":trace})),
+    ] {
+        let (_, _, response) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}),
+        )
+        .await;
+        let result = &response.unwrap()["result"]["structuredContent"];
+        let summary = if name == "get_trace" {
+            &result["summary"]
+        } else {
+            &result[0]
+        };
+        assert_eq!(summary["trace_id"], trace);
+        assert_eq!(summary["failed"], true);
     }
 }
 

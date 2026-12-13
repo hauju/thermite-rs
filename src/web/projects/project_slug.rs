@@ -6,6 +6,7 @@
 //! keeps the board current, and none of it is needed for the page to work.
 
 pub mod settings;
+pub mod traces;
 
 use topcoat::{
     Result,
@@ -15,7 +16,7 @@ use topcoat::{
     router::{
         content::Form,
         error::{SeeOther, redirect, see_other},
-        module_param, page, path_param, query_params, route,
+        module_param, page, query_params, route,
     },
     view::{View, ViewExt, component, view},
 };
@@ -26,7 +27,7 @@ use crate::errors_data::{
 };
 use crate::models::AppError;
 use crate::models::errors::{
-    IssueQuery, IssueRow, MonitorRow, ProjectStats, ProjectSummary, ReleaseHealthRow,
+    IssueQuery, IssueRow, MonitorRow, ProjectStats, ProjectSummary, ReleaseHealthRow, thousands,
 };
 use crate::web::components::{level_icon, rate_chart, sparkline};
 use crate::web::ctx::{WebResultExt, done, reader, require_user, sign_in_url};
@@ -196,7 +197,7 @@ impl IssueFilters {
 
 #[page]
 pub async fn board(cx: &Cx) -> Result<impl View> {
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     // A visitor sees the demo project's board and nothing else; everyone else signs in first.
     let reader = reader(cx).await;
     if reader == Reader::Anonymous && !readable_by(reader, &slug) {
@@ -213,7 +214,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
         return Ok(view! {
             app_shell(
                 title: project.name.clone(),
-                <div class="max-w-6xl">
+                <div>
                     header(project: &project, can_write: can_write)
                     first_event(project: &project)
                 </div>
@@ -255,7 +256,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: project.name.clone(),
-            <div class="max-w-6xl">
+            <div>
                 header(project: &project, can_write: can_write)
                 stats_card(stats: &stats, filters: &filters, slug: &slug)
                 // Only rendered once a job has checked in: an instance that runs no cron jobs
@@ -369,7 +370,7 @@ impl Bulk {
 async fn set_status(cx: &Cx, Form(pairs): Form<Vec<(String, String)>>) -> Result<SeeOther> {
     let user = require_user(cx).await?;
     let form = Bulk::from_pairs(pairs);
-    let slug = path_param::<ProjectSlug>(cx).to_string();
+    let slug = project_slug(cx).to_string();
     // Back to the board as it was, filters and page included; anything else is not ours to
     // send the browser to.
     let back = if safe_redirect(&form.back) && form.back.starts_with(&format!("/projects/{slug}")) {
@@ -407,7 +408,7 @@ async fn set_status(cx: &Cx, Form(pairs): Form<Vec<(String, String)>>) -> Result
 }
 
 #[component]
-async fn header(project: &ProjectSummary, can_write: bool) -> Result<impl View> {
+async fn header(cx: &Cx, project: &ProjectSummary, can_write: bool) -> Result<impl View> {
     let settings = format!("/projects/{}/settings", project.slug);
     Ok(view! {
         <div class="flex items-start justify-between gap-4 mb-6">
@@ -417,11 +418,14 @@ async fn header(project: &ProjectSummary, can_write: bool) -> Result<impl View> 
             </div>
             if can_write {
                 <a
-                    href=(settings)
-                    class="btn btn-sm btn-ghost btn-square shrink-0"
-                    aria-label="Project settings"
+                    href=(format!("/projects/{}/traces", project.slug))
+                    class="btn btn-sm btn-outline"
                 >
+                    "Traces"
+                </a>
+                <a href=(settings) class="btn btn-sm btn-outline shrink-0">
                     icon(data: lucide::SETTINGS)
+                    "Settings"
                 </a>
             }
         </div>
@@ -429,7 +433,12 @@ async fn header(project: &ProjectSummary, can_write: bool) -> Result<impl View> 
 }
 
 #[component]
-async fn stats_card(stats: &ProjectStats, filters: &IssueFilters, slug: &str) -> Result<impl View> {
+async fn stats_card(
+    cx: &Cx,
+    stats: &ProjectStats,
+    filters: &IssueFilters,
+    slug: &str,
+) -> Result<impl View> {
     let totals = &stats.totals;
     Ok(view! {
         <div class="card bg-base-200 card-elevated mb-6">
@@ -481,6 +490,7 @@ async fn stats_card(stats: &ProjectStats, filters: &IssueFilters, slug: &str) ->
 /// A joined row of links, one per option, the current one pressed.
 #[component]
 async fn segmented(
+    cx: &Cx,
     options: &[(&'static str, &'static str)],
     key: &'static str,
     current: &str,
@@ -507,7 +517,7 @@ async fn segmented(
 }
 
 #[component]
-async fn metric(label: &'static str, value: i64) -> Result<impl View> {
+async fn metric(cx: &Cx, label: &'static str, value: i64) -> Result<impl View> {
     Ok(view! {
         <div>
             <div class="text-xs uppercase tracking-wide text-muted">(label)</div>
@@ -531,6 +541,7 @@ fn dropped_breakdown(by_reason: &std::collections::BTreeMap<String, i64>) -> Str
 
 #[component]
 async fn filter_bar(
+    cx: &Cx,
     filters: &IssueFilters,
     slug: &str,
     envs: &[String],
@@ -544,7 +555,11 @@ async fn filter_bar(
     });
     let clear_tag = filters.with("tag", "").href(slug);
     Ok(view! {
-        <div class="flex flex-wrap items-center gap-2 mb-4">
+        // The segmented controls stay one row that scrolls sideways on a phone, rather than
+        // wrapping into three that push the first issue off the screen.
+        <div
+            class="flex items-center gap-2 mb-2 overflow-x-auto sm:flex-wrap sm:overflow-visible [scrollbar-width:none]"
+        >
             segmented(
                 options: &[
                     ("unresolved", "unresolved"),
@@ -557,8 +572,12 @@ async fn filter_bar(
                 filters: filters,
                 slug: slug
             )
-            <div class="flex items-center gap-2">
-                <span class="text-xs uppercase tracking-wide text-subtle">"Sort"</span>
+            <div class="flex items-center gap-2 shrink-0">
+                <span
+                    class="text-xs uppercase tracking-wide text-subtle hidden sm:inline"
+                >
+                    "Sort"
+                </span>
                 segmented(
                     options: &[
                         ("events", "most events"),
@@ -575,7 +594,7 @@ async fn filter_bar(
             // the API offers, so the component select steps aside while it is set rather than
             // pretending both apply.
             if let Some(label) = tag_label {
-                <span class="badge badge-neutral gap-1.5 h-8">
+                <span class="badge badge-neutral gap-1.5 h-8 shrink-0">
                     <span class="font-mono text-xs">(label)</span>
                     <a
                         href=(clear_tag)
@@ -586,73 +605,75 @@ async fn filter_bar(
                     </a>
                 </span>
             }
-            // The dropdowns and the search box are one GET form; the other filters ride along
-            // as hidden fields so changing one keeps the rest.
-            <form
-                method="get"
-                action=(action)
-                class="flex w-full flex-wrap items-center gap-2"
-                data-filter-form=""
-            >
-                for (key, value) in [
-                    ("status", &filters.status),
-                    ("sort", &filters.sort),
-                    ("window", &filters.window),
-                    ("tag", &filters.tag),
-                ] {
-                    if let Some(value) = value {
-                        <input type="hidden" name=(key) value=(value)>
-                    }
-                }
-                // Only worth showing once there is something to choose between.
-                if envs.len() > 1 {
-                    <select
-                        name="env"
-                        class="select select-sm w-auto"
-                        aria-label="Filter by environment"
-                    >
-                        <option value="all">"all environments"</option>
-                        for env in envs {
-                            <option value=(env) selected=(filters.env() == env)>
-                                (env)
-                            </option>
-                        }
-                    </select>
-                }
-                // Even one component is worth filtering on: events through the unlabeled
-                // default key carry no component tag, so "worker" vs everything-else is
-                // already a meaningful split.
-                if !comps.is_empty() && filters.tag.is_none() {
-                    <select
-                        name="component"
-                        class="select select-sm w-auto"
-                        aria-label="Filter by component"
-                    >
-                        <option value="all">"all components"</option>
-                        for comp in comps {
-                            <option value=(comp) selected=(filters.component() == comp)>
-                                (comp)
-                            </option>
-                        }
-                    </select>
-                }
-                <input
-                    class="input input-sm flex-1 min-w-48"
-                    type="search"
-                    name="q"
-                    placeholder="Search titles…"
-                    value=(filters.q())
-                >
-                <button type="submit" class="btn btn-sm btn-outline">"Filter"</button>
-            </form>
         </div>
+        // The dropdowns and the search box are one GET form; the other filters ride along as
+        // hidden fields so changing one keeps the rest. Enter submits the search and issues.js
+        // submits a changed select, so the button is only there for the screen reader.
+        <form
+            method="get"
+            action=(action)
+            class="flex w-full items-center gap-2 mb-4"
+            data-filter-form=""
+        >
+            for (key, value) in [
+                ("status", &filters.status),
+                ("sort", &filters.sort),
+                ("window", &filters.window),
+                ("tag", &filters.tag),
+            ] {
+                if let Some(value) = value {
+                    <input type="hidden" name=(key) value=(value)>
+                }
+            }
+            // Only worth showing once there is something to choose between.
+            if envs.len() > 1 {
+                <select
+                    name="env"
+                    class="select select-sm w-auto"
+                    aria-label="Filter by environment"
+                >
+                    <option value="all">"all environments"</option>
+                    for env in envs {
+                        <option value=(env) selected=(filters.env() == env)>
+                            (env)
+                        </option>
+                    }
+                </select>
+            }
+            // Even one component is worth filtering on: events through the unlabeled
+            // default key carry no component tag, so "worker" vs everything-else is
+            // already a meaningful split.
+            if !comps.is_empty() && filters.tag.is_none() {
+                <select
+                    name="component"
+                    class="select select-sm w-auto"
+                    aria-label="Filter by component"
+                >
+                    <option value="all">"all components"</option>
+                    for comp in comps {
+                        <option value=(comp) selected=(filters.component() == comp)>
+                            (comp)
+                        </option>
+                    }
+                </select>
+            }
+            <input
+                class="input input-sm flex-1 min-w-0"
+                type="search"
+                name="q"
+                placeholder="Search titles…"
+                aria-label="Search titles"
+                value=(filters.q())
+            >
+            <button type="submit" class="sr-only">"Search"</button>
+        </form>
     })
 }
 
 /// A project with no issues at all renders the setup screen instead, so an empty list here is
 /// always a filter's doing — say which.
 #[component]
-async fn empty_list(filters: &IssueFilters, slug: &str) -> Result<impl View> {
+async fn empty_list(cx: &Cx, filters: &IssueFilters, slug: &str) -> Result<impl View> {
     let message = empty_message(
         filters.status(),
         filters.env(),
@@ -682,6 +703,7 @@ async fn empty_list(filters: &IssueFilters, slug: &str) -> Result<impl View> {
 /// on a phone it rides the bottom of the viewport, since ticking happens down the list.
 #[component]
 async fn issue_list(
+    cx: &Cx,
     rows: &[IssueRow],
     slug: &str,
     here: &str,
@@ -740,7 +762,7 @@ async fn issue_list(
             }
             // Room under the last row for the fixed bar, which would otherwise cover it.
             <div
-                class="flex flex-col gap-2 group-has-checked:pb-28 sm:group-has-checked:pb-0"
+                class="flex flex-col rounded-xl border border-base-300 bg-base-200 divide-y divide-base-300 overflow-hidden group-has-checked:mb-28 sm:group-has-checked:mb-0"
             >
                 for row in rows {
                     issue_card(row: row, selectable: can_write)
@@ -750,107 +772,108 @@ async fn issue_list(
     })
 }
 
-/// One row. The checkbox sits beside the link rather than inside it: a click inside an anchor
-/// navigates whatever else it does.
+/// One row, about one line of title and one of culprit tall, so a screen holds a board's worth
+/// of issues rather than eight. The checkbox sits beside the link rather than inside it: a click
+/// inside an anchor navigates whatever else it does.
+///
+/// Every numeric column is always rendered at a fixed width, empty or not: a row that skipped
+/// one shifted its neighbours, and a column that moves cannot be scanned down.
 #[component]
-async fn issue_card(row: &IssueRow, selectable: bool) -> Result<impl View> {
+async fn issue_card(cx: &Cx, row: &IssueRow, selectable: bool) -> Result<impl View> {
     let href = format!("/issues/{}", row.id);
     let label = format!("Select issue {}", row.id);
     Ok(view! {
         <div
-            class="card bg-base-200 border border-base-300 hover:border-primary/50 has-checked:border-primary/60 transition-colors data-[cursor]:ring-2 data-[cursor]:ring-primary/50"
+            class="flex items-center gap-3 px-3 py-2 hover:bg-base-300/40 has-checked:bg-primary/5 transition-colors data-[cursor]:bg-base-300/60 data-[cursor]:shadow-[inset_2px_0_0_var(--color-primary)]"
             data-issue-row=""
             data-href=(&href)
         >
-            <div
-                class=(if selectable {
-                    "card-body py-3 pl-3 flex-row items-center gap-3"
-                } else {
-                    "card-body py-3 flex-row items-center gap-3"
-                })
-            >
-                if selectable {
-                    <input
-                        type="checkbox"
-                        name="ids"
-                        value=(row.id.to_string())
-                        class="checkbox checkbox-sm shrink-0"
-                        aria-label=(label)
-                    >
-                }
-                <a href=(&href) class="flex flex-1 items-center gap-4 min-w-0">
-                    <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-2 flex-wrap">
-                            level_icon(level: &row.level)
-                            if row.status != "unresolved" {
-                                <span class="badge badge-sm badge-neutral">
-                                    (&row.status)
-                                </span>
-                            }
-                            // Ties the header's "New" count to the rows it is counting.
-                            if row.is_new {
-                                <span class="badge badge-sm badge-warning badge-outline">
-                                    "new"
-                                </span>
-                            }
-                            // The triage loop, live: an agent holds this right now.
-                            if row.triage.as_deref() == Some("claimed") {
-                                <span class="badge badge-sm badge-primary gap-1.5">
-                                    <span
-                                        class="w-1.5 h-1.5 rounded-full bg-current animate-pulse"
-                                    ></span>
-                                    "agent working"
-                                </span>
-                            }
-                            // An agent already did the work of diagnosing this.
-                            if row.has_analysis {
-                                <span
-                                    class="text-primary shrink-0 inline-flex"
-                                    title="An agent has posted a diagnosis"
-                                    aria-label="Analysed"
-                                    role="img"
-                                >
-                                    icon(data: lucide::BOT)
-                                </span>
-                            }
-                        </div>
-                        <div class="font-medium break-words sm:truncate mt-1">
+            if selectable {
+                <input
+                    type="checkbox"
+                    name="ids"
+                    value=(row.id.to_string())
+                    class="checkbox checkbox-sm shrink-0"
+                    aria-label=(label)
+                >
+            }
+            <a href=(&href) class="flex flex-1 items-center gap-4 min-w-0">
+                <div class="flex-1 min-w-0">
+                    <div class="flex items-start sm:items-center gap-2 min-w-0">
+                        level_icon(level: &row.level)
+                        // Two lines on a phone, where one truncated every title to a few words.
+                        <span class="font-medium break-words line-clamp-2 sm:truncate">
                             (&row.title)
-                        </div>
-                        if let Some(culprit) = &row.culprit {
-                            <div class="text-xs text-muted truncate font-mono">
-                                (culprit)
-                            </div>
+                        </span>
+                        if row.status != "unresolved" {
+                            <span class="badge badge-sm badge-neutral shrink-0">
+                                (&row.status)
+                            </span>
+                        }
+                        // Ties the header's "New" count to the rows it is counting.
+                        if row.is_new {
+                            <span
+                                class="badge badge-sm badge-warning badge-outline shrink-0"
+                            >
+                                "new"
+                            </span>
+                        }
+                        // The triage loop, live: an agent holds this right now.
+                        if row.triage.as_deref() == Some("claimed") {
+                            <span class="badge badge-sm badge-primary gap-1.5 shrink-0">
+                                <span
+                                    class="w-1.5 h-1.5 rounded-full bg-current animate-pulse"
+                                ></span>
+                                "agent working"
+                            </span>
+                        }
+                        // An agent already did the work of diagnosing this.
+                        if row.has_analysis {
+                            <span
+                                class="badge badge-sm badge-outline border-primary/40 text-primary gap-1 shrink-0"
+                                title="An agent has posted a diagnosis"
+                            >
+                                icon(data: lucide::BOT)
+                                // Icon only on a phone, where the word took the title's room.
+                                <span class="hidden sm:inline">"analysed"</span>
+                            </span>
                         }
                     </div>
-                    <div class="hidden sm:block">sparkline(counts: &row.counts)</div>
-                    // "Is this still happening?" — the count alone cannot answer that.
-                    <div class="text-right w-20 hidden lg:block">
-                        <div class="font-medium tabular-nums whitespace-nowrap">
-                            (&row.last_seen_ago)
-                        </div>
-                        <div class="text-xs text-muted">"last seen"</div>
-                    </div>
-                    <div class="text-right w-16">
-                        <div class="font-medium tabular-nums">
-                            (row.times_seen.to_string())
-                        </div>
-                        // "total", because the stats card counts the selected window while this
-                        // is the issue's lifetime count.
-                        <div class="text-xs text-muted">"events total"</div>
-                    </div>
-                    // 10,000 events on one user and 500 events on 400 users are different
-                    // problems.
-                    if row.users_affected > 0 {
-                        <div class="text-right w-14 hidden md:block">
-                            <div class="font-medium tabular-nums">
-                                (row.users_affected.to_string())
-                            </div>
-                            <div class="text-xs text-muted">"users"</div>
+                    if let Some(culprit) = &row.culprit {
+                        <div class="text-xs text-muted truncate font-mono pl-6">
+                            (culprit)
                         </div>
                     }
-                </a>
-            </div>
+                </div>
+                <div class="hidden sm:block">sparkline(counts: &row.counts)</div>
+                // "Is this still happening?" — the count alone cannot answer that, which is why
+                // this is the column a phone keeps.
+                <div class="text-right w-16 shrink-0">
+                    <div class="text-sm font-medium tabular-nums whitespace-nowrap">
+                        (&row.last_seen_ago)
+                    </div>
+                    <div class="text-xs text-muted">"last seen"</div>
+                </div>
+                <div class="text-right w-14 shrink-0 hidden sm:block">
+                    <div class="text-sm font-medium tabular-nums">
+                        (thousands(row.times_seen))
+                    </div>
+                    // "total", because the stats card counts the selected window while this is
+                    // the issue's lifetime count.
+                    <div class="text-xs text-muted">"events"</div>
+                </div>
+                // 10,000 events on one user and 500 events on 400 users are different problems.
+                <div class="text-right w-12 shrink-0 hidden md:block">
+                    <div class="text-sm font-medium tabular-nums">
+                        (if row.users_affected > 0 {
+                            thousands(row.users_affected)
+                        } else {
+                            "—".to_string()
+                        })
+                    </div>
+                    <div class="text-xs text-muted">"users"</div>
+                </div>
+            </a>
         </div>
     })
 }
@@ -860,7 +883,7 @@ async fn issue_card(row: &IssueRow, selectable: bool) -> Result<impl View> {
 /// The point of the panel is the denominator: an error count rises with traffic, so it cannot
 /// tell a broken release from a busy one. Crash-free rate can.
 #[component]
-async fn release_health_card(releases: &[ReleaseHealthRow]) -> Result<impl View> {
+async fn release_health_card(cx: &Cx, releases: &[ReleaseHealthRow]) -> Result<impl View> {
     Ok(view! {
         <div class="card bg-base-200 card-elevated mb-6">
             <div class="card-body gap-3">
@@ -915,7 +938,7 @@ async fn release_health_card(releases: &[ReleaseHealthRow]) -> Result<impl View>
 /// A failed run also raises an ordinary issue, so this panel is a status board, not the alert
 /// path — the issue list below is where a miss actually gets triaged.
 #[component]
-async fn monitors_card(monitors: &[MonitorRow]) -> Result<impl View> {
+async fn monitors_card(cx: &Cx, monitors: &[MonitorRow]) -> Result<impl View> {
     Ok(view! {
         <div class="card bg-base-200 card-elevated mb-6">
             <div class="card-body gap-3">
@@ -970,7 +993,7 @@ fn monitor_badge(status: Option<&str>) -> &'static str {
 /// per SDK with it filled in, and a way to raise a test event without one. The page reloads
 /// itself every few seconds, so it turns into the board when the first event lands.
 #[component]
-async fn first_event(project: &ProjectSummary) -> Result<impl View> {
+async fn first_event(cx: &Cx, project: &ProjectSummary) -> Result<impl View> {
     let sdks = [
         ("Python", snippet("python", &project.dsn)),
         ("JavaScript", snippet("javascript", &project.dsn)),

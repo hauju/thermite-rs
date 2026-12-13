@@ -1,7 +1,7 @@
 use topcoat::{
     Result,
     context::Cx,
-    router::{CatchAllSegments, module_param, page, path_param},
+    router::{CatchAllSegments, module_param, page},
     view::{View, view},
 };
 
@@ -12,7 +12,7 @@ module_param!(*doc_path);
 
 #[page]
 async fn doc(cx: &Cx) -> Result<impl View> {
-    let segments: CatchAllSegments<'_> = path_param::<DocPath>(cx);
+    let segments: CatchAllSegments<'_> = doc_path(cx);
     let path = segments.collect::<Vec<_>>().join("/");
     Ok(view! { docs_document(path: &path) })
 }

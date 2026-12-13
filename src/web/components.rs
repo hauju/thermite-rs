@@ -4,6 +4,7 @@
 //! more code than the shapes. A non-zero bucket always gets a visible sliver so "rare" never
 //! renders identically to "never".
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     icon::icon,
@@ -28,7 +29,7 @@ use crate::models::errors::StatBucket;
 ///
 /// The word rides along in `title` and `aria-label`: an icon nobody can name is a decoration.
 #[component]
-pub async fn level_icon(level: &str) -> Result<impl View> {
+pub async fn level_icon(cx: &Cx, level: &str) -> Result<impl View> {
     // `_` is `debug` and anything an SDK invented; `protocol::event::level` already narrows the
     // wire value to the five, defaulting to `error`.
     let color = match level {
@@ -69,6 +70,7 @@ pub async fn level_icon(level: &str) -> Result<impl View> {
 /// session bar announced as an error would be both wrong and alarming.
 #[component]
 pub async fn sparkline(
+    cx: &Cx,
     counts: &[i64],
     #[default] unit: Option<&str>,
     #[default] fill: Option<&str>,
@@ -155,7 +157,7 @@ fn sparkline_bars(counts: &[i64], width: f64, height: f64) -> Vec<Bar> {
 /// `dropped` stacks an error-coloured segment on top of the stored count: events ingest turned
 /// away (over quota, unsupported, invalid).
 #[component]
-pub async fn rate_chart(series: &[StatBucket], resolution: &str) -> Result<impl View> {
+pub async fn rate_chart(cx: &Cx, series: &[StatBucket], resolution: &str) -> Result<impl View> {
     let height = 96.0;
     // The scale fits the stacked total, or a bucket with drops would overflow the chart.
     let peak = series

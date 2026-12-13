@@ -10,7 +10,7 @@ use topcoat::{
 
 use super::components::{level_icon, sparkline};
 use super::ctx::{WebResultExt, done, require_user};
-use super::ui::{app_shell, mark};
+use super::ui::app_shell;
 use crate::errors_data::{dead_letters, project_overview, recent_issues, retry_alert};
 use crate::models::errors::{DeadLetterRow, FeedRow, ProjectOverviewRow, thousands};
 
@@ -24,21 +24,12 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         app_shell(
             title: "Dashboard",
-            <div class="max-w-6xl mx-auto">
-                <div class="flex items-center gap-3 mb-6">
-                    <div
-                        class="w-11 h-11 rounded-xl bg-base-200 border border-base-300 flex items-center justify-center shrink-0"
-                    >
-                        mark(size: Some(26))
-                    </div>
-                    <div>
-                        <h1 class="text-2xl font-semibold leading-tight">
-                            "Dashboard"
-                        </h1>
-                        <p class="text-muted text-sm">
-                            "All projects at a glance. Anything that needs a look floats to the top."
-                        </p>
-                    </div>
+            <div>
+                <div class="mb-6">
+                    <h1 class="text-2xl font-semibold">"Dashboard"</h1>
+                    <p class="text-muted text-sm">
+                        "All projects at a glance. Anything that needs a look floats to the top."
+                    </p>
                 </div>
                 if rows.is_empty() {
                     first_run()
@@ -88,7 +79,8 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                         }
                     </section>
                     <h2
-                        class="text-xs font-medium uppercase tracking-wide text-muted mb-2"
+                        id="projects"
+                        class="text-xs font-medium uppercase tracking-wide text-muted mb-2 scroll-mt-4"
                     >
                         "Projects"
                     </h2>
@@ -122,7 +114,7 @@ async fn retry(cx: &Cx, Form(form): Form<Retry>) -> Result<SeeOther> {
 /// First run is the one moment the drop-in claim can be demonstrated rather than asserted, so
 /// the empty state shows the lines that prove it instead of only naming the next click.
 #[component]
-async fn first_run() -> Result<impl View> {
+async fn first_run(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <div class="empty-state">
             <div class="flex flex-col items-center text-center py-12 px-6 gap-4">
@@ -146,19 +138,30 @@ async fn first_run() -> Result<impl View> {
 }
 
 #[component]
-async fn totals(rows: &[ProjectOverviewRow]) -> Result<impl View> {
+async fn totals(cx: &Cx, rows: &[ProjectOverviewRow]) -> Result<impl View> {
     let events: i64 = rows.iter().map(|r| r.events_last_24h).sum();
     let unresolved: i64 = rows.iter().map(|r| r.unresolved_issues).sum();
     let attention = rows.iter().filter(|r| r.needs_attention()).count();
     Ok(view! {
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-            stat_card(title: "Projects", value: rows.len().to_string())
+            stat_card(
+                title: "Projects",
+                value: rows.len().to_string(),
+                href: Some("/projects")
+            )
             stat_card(title: "Events (24h)", value: thousands(events))
-            stat_card(title: "Unresolved issues", value: thousands(unresolved))
+            // Unresolved issues live on each project's board, and the list below is sorted so
+            // the projects carrying them come first.
+            stat_card(
+                title: "Unresolved issues",
+                value: thousands(unresolved),
+                href: Some("#projects")
+            )
             stat_card(
                 title: "Projects needing attention",
                 value: attention.to_string(),
-                accent: attention > 0
+                accent: attention > 0,
+                href: Some("#projects")
             )
         </div>
     })
@@ -166,12 +169,22 @@ async fn totals(rows: &[ProjectOverviewRow]) -> Result<impl View> {
 
 #[component]
 async fn stat_card(
+    cx: &Cx,
     title: &'static str,
     value: String,
     #[default] accent: bool,
+    #[default] href: Option<&'static str>,
 ) -> Result<impl View> {
+    // An `<a>` without an `href` is plain content, so one element serves both kinds of tile.
     Ok(view! {
-        <div class="card bg-base-200 card-elevated">
+        <a
+            href=(href)
+            class=(if href.is_some() {
+                "card bg-base-200 card-elevated hover:border-primary/50 transition-colors"
+            } else {
+                "card bg-base-200 card-elevated"
+            })
+        >
             <div class="card-body p-4">
                 <div class="text-xs text-muted">(title)</div>
                 <div
@@ -184,13 +197,13 @@ async fn stat_card(
                     (value)
                 </div>
             </div>
-        </div>
+        </a>
     })
 }
 
 /// One abandoned alert, with the retry as its one action.
 #[component]
-async fn dead_letter_card(row: &DeadLetterRow) -> Result<impl View> {
+async fn dead_letter_card(cx: &Cx, row: &DeadLetterRow) -> Result<impl View> {
     let href = format!("/issues/{}", row.issue_id);
     let gave_up = format!(
         "gave up after {} attempts, {}",
@@ -244,7 +257,7 @@ async fn dead_letter_card(row: &DeadLetterRow) -> Result<impl View> {
 
 /// One feed row: which project, what kind of news, and the issue — linking straight to it.
 #[component]
-async fn feed_card(item: &FeedRow) -> Result<impl View> {
+async fn feed_card(cx: &Cx, item: &FeedRow) -> Result<impl View> {
     let href = format!("/issues/{}", item.issue_id);
     Ok(view! {
         <a
@@ -275,33 +288,37 @@ async fn feed_card(item: &FeedRow) -> Result<impl View> {
                         </div>
                     }
                 </div>
-                <div class="text-right w-20 hidden lg:block">
-                    <div class="font-medium tabular-nums whitespace-nowrap">
+                // Fixed columns, empty or not, so they line up down the feed; the board's rows
+                // keep the same order.
+                <div class="text-right w-16 shrink-0">
+                    <div class="text-sm font-medium tabular-nums whitespace-nowrap">
                         (&item.last_seen_ago)
                     </div>
                     <div class="text-xs text-muted">"last seen"</div>
                 </div>
-                <div class="text-right w-16">
-                    <div class="font-medium tabular-nums">
-                        (item.times_seen.to_string())
+                <div class="text-right w-14 shrink-0 hidden sm:block">
+                    <div class="text-sm font-medium tabular-nums">
+                        (thousands(item.times_seen))
                     </div>
                     <div class="text-xs text-muted">"events"</div>
                 </div>
-                if item.users_affected > 0 {
-                    <div class="text-right w-14 hidden md:block">
-                        <div class="font-medium tabular-nums">
-                            (item.users_affected.to_string())
-                        </div>
-                        <div class="text-xs text-muted">"users"</div>
+                <div class="text-right w-12 shrink-0 hidden md:block">
+                    <div class="text-sm font-medium tabular-nums">
+                        (if item.users_affected > 0 {
+                            thousands(item.users_affected)
+                        } else {
+                            "—".to_string()
+                        })
                     </div>
-                }
+                    <div class="text-xs text-muted">"users"</div>
+                </div>
             </div>
         </a>
     })
 }
 
 #[component]
-async fn project_list(rows: &[ProjectOverviewRow]) -> Result<impl View> {
+async fn project_list(cx: &Cx, rows: &[ProjectOverviewRow]) -> Result<impl View> {
     let mut sorted: Vec<&ProjectOverviewRow> = rows.iter().collect();
     // Attention first, then the busiest — the quiet tail is what you scroll past, not through.
     sorted.sort_by_key(|r| (!r.needs_attention(), -r.events_last_24h));
@@ -315,7 +332,7 @@ async fn project_list(rows: &[ProjectOverviewRow]) -> Result<impl View> {
 }
 
 #[component]
-async fn overview_card(row: &ProjectOverviewRow) -> Result<impl View> {
+async fn overview_card(cx: &Cx, row: &ProjectOverviewRow) -> Result<impl View> {
     let href = format!("/projects/{}", row.slug);
     let plural = |n: i64, one: &str, many: &str| {
         if n == 1 {
@@ -325,16 +342,16 @@ async fn overview_card(row: &ProjectOverviewRow) -> Result<impl View> {
         }
     };
     Ok(view! {
-        <div class="card bg-base-200 card-elevated">
+        // The whole card is the link: nothing inside it is interactive, and a name-only target
+        // left most of the card a dead click.
+        <a
+            href=(&href)
+            class="card bg-base-200 card-elevated hover:border-primary/50 transition-colors"
+        >
             <div class="card-body p-4 gap-2">
                 <div class="flex items-center justify-between gap-3 sm:gap-4">
                     <div class="min-w-0">
-                        <a
-                            href=(&href)
-                            class="font-medium hover:text-primary truncate block"
-                        >
-                            (&row.name)
-                        </a>
+                        <div class="font-medium truncate">(&row.name)</div>
                         <div class="text-xs text-muted font-mono truncate">
                             (&row.slug)
                         </div>
@@ -392,6 +409,6 @@ async fn overview_card(row: &ProjectOverviewRow) -> Result<impl View> {
                     </div>
                 }
             </div>
-        </div>
+        </a>
     })
 }

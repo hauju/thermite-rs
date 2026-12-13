@@ -20,6 +20,7 @@ pub mod projects;
 pub mod releases;
 pub mod stats;
 pub mod tags;
+pub mod traces;
 pub mod triage;
 
 use axum::Router;
@@ -51,6 +52,8 @@ pub fn routes() -> Router<ThermiteState> {
             "/api/v1/projects/{slug}/keys",
             post(admin::post_project_key),
         )
+        .route("/api/v1/projects/{slug}/traces", get(traces::list))
+        .route("/api/v1/projects/{slug}/traces/{id}", get(traces::detail))
         .route("/api/v1/projects/{slug}/issues", get(issues::list))
         .route("/api/v1/projects/{slug}/stats", get(stats::project))
         .route("/api/v1/projects/{slug}/releases", get(releases::list))

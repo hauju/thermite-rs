@@ -2,6 +2,7 @@
 //! rendered to HTML by `build.rs`, so editing a policy is editing prose and no Markdown parser
 //! runs on the request path.
 
+use topcoat::context::Cx;
 use topcoat::{
     Result,
     icon::icon,
@@ -18,7 +19,7 @@ const TERMS_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/terms.html"));
 const COOKIES_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/cookies.html"));
 
 #[page("./imprint")]
-async fn imprint() -> Result<impl View> {
+async fn imprint(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         legal_document(
             title: "Imprint",
@@ -30,7 +31,7 @@ async fn imprint() -> Result<impl View> {
 }
 
 #[page("./privacy")]
-async fn privacy() -> Result<impl View> {
+async fn privacy(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         legal_document(
             title: "Privacy Policy",
@@ -42,7 +43,7 @@ async fn privacy() -> Result<impl View> {
 }
 
 #[page("./terms")]
-async fn terms() -> Result<impl View> {
+async fn terms(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         legal_document(
             title: "Terms of Service",
@@ -54,7 +55,7 @@ async fn terms() -> Result<impl View> {
 }
 
 #[page("./cookies")]
-async fn cookies() -> Result<impl View> {
+async fn cookies(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         legal_document(
             title: "Cookie Policy",
@@ -68,6 +69,7 @@ async fn cookies() -> Result<impl View> {
 /// Shared shell: page metadata, a way back, and the prerendered document.
 #[component]
 async fn legal_document(
+    cx: &Cx,
     title: &'static str,
     description: &'static str,
     path: &'static str,
