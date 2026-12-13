@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 fn main() {
-    dioxus_docs_kit_build::DocsBuild::new("docs/_nav.json").generate();
+    oxidt_docs_kit_build::DocsBuild::new("docs/_nav.json").generate();
     // Lucide, vendored in `icons/` so builds never need the network.
     topcoat::icon::iconify::BuildConfig::new()
         .cache_dir("icons")

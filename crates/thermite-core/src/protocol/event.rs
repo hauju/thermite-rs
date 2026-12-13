@@ -385,7 +385,7 @@ pub fn tags(event: &Value) -> Vec<(String, String)> {
                     Value::Object(map) => {
                         if let (Some(key), Some(value)) = (
                             map.get("key").and_then(Value::as_str),
-                            map.get("value").and_then(&scalar),
+                            map.get("value").and_then(scalar),
                         ) {
                             push(key, &value);
                         }

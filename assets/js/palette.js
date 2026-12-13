@@ -1,4 +1,4 @@
-// ⌘K / Ctrl+K: jump to a project by name or to an issue by id from anywhere in the dashboard.
+// ⌘K / Ctrl+K: jump to a project or page by name, or to an issue by id, from anywhere in the app.
 // The dialog and its project list are rendered by the shell; this opens it, filters the list as
 // you type, and moves the highlight. Enter submits the form to /jump, which applies the same
 // rule on the server (src/web/jump.rs) — so a highlighted row is followed, and anything else is
@@ -36,7 +36,9 @@
         var needle = digits.toLowerCase();
         var shown = 0;
         rows.forEach(function (row) {
-            var match = !needle || row.dataset.name.indexOf(needle) >= 0 || row.dataset.slug.indexOf(needle) >= 0;
+            var hit = row.dataset.name.indexOf(needle) >= 0 || row.dataset.slug.indexOf(needle) >= 0;
+            // Pages are offered only once something is typed, the same rule as /jump.
+            var match = row.hasAttribute("data-page") ? !!needle && hit : !needle || hit;
             row.hidden = !match || shown >= max;
             if (!row.hidden) shown++;
         });

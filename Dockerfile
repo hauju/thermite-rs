@@ -8,7 +8,7 @@
 FROM rust:1.99.0-trixie AS build
 
 # The asset bundler, and Bun for the Tailwind build.
-RUN cargo install topcoat-cli --version 0.11.0 --locked
+RUN cargo install topcoat-cli --version 0.12.1 --locked
 RUN curl -fsSL https://bun.sh/install | bash
 ENV PATH="/root/.bun/bin:${PATH}"
 
