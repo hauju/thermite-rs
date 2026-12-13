@@ -1,4 +1,4 @@
-//! OTLP/HTTP traces. Persist only bounded names, timing, IDs and numeric usage.
+//! OTLP/HTTP traces. Persist only bounded labels, timing, IDs and numeric usage.
 //! Attributes, events, links and status messages can contain arbitrary user content.
 use super::{IngestQuery, accepted, bad_request, is_json, json, proto};
 use crate::ingest::{authenticate, credential, decode_body};
@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 const MAX_SPANS: usize = 1024;
 type Attributes = BTreeMap<String, Value>;
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 struct Span {
     trace_id: String,
     span_id: String,
@@ -31,6 +31,13 @@ struct Span {
     output_tokens: Option<i64>,
     cost_usd: Option<f64>,
     task_number: Option<i64>,
+    operation: Option<String>,
+    agent: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    tool: Option<String>,
+    cached_input_tokens: Option<i64>,
+    repairs: Option<i64>,
 }
 
 fn invalid() -> AppError {
@@ -81,6 +88,22 @@ impl Span {
             count("gen_ai.usage.input_tokens").or_else(|| count("oxidt.agent.input_tokens"));
         self.output_tokens =
             count("gen_ai.usage.output_tokens").or_else(|| count("oxidt.agent.output_tokens"));
+        let text = |key| {
+            attrs
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .map(label)
+                .filter(|s| !s.is_empty())
+        };
+        self.operation = text("gen_ai.operation.name");
+        self.agent = text("gen_ai.agent.name");
+        self.provider = text("gen_ai.provider.name");
+        self.model = text("gen_ai.response.model").or_else(|| text("gen_ai.request.model"));
+        self.tool = text("gen_ai.tool.name");
+        self.cached_input_tokens = count("gen_ai.usage.cache_read.input_tokens")
+            .or_else(|| count("oxidt.agent.cached_input_tokens"));
+        self.repairs = count("oxidt.task.repairs_total");
         self.task_number = count("oxidt.task.number");
         self.cost_usd = attrs
             .get("oxidt.agent.cost_usd")
@@ -125,10 +148,7 @@ fn from_json(body: &[u8]) -> AppResult<Vec<Span>> {
                     start_ns: time("startTimeUnixNano")?,
                     end_ns: time("endTimeUnixNano")?,
                     failed: s["status"]["code"] == 2 || s["status"]["code"] == "STATUS_CODE_ERROR",
-                    input_tokens: None,
-                    output_tokens: None,
-                    cost_usd: None,
-                    task_number: None,
+                    ..Span::default()
                 }
                 .push(json::attributes(s.get("attributes")), &mut spans)?;
             }
@@ -195,10 +215,7 @@ fn from_proto(body: &[u8]) -> AppResult<Vec<Span>> {
                     start_ns: s.start.try_into().map_err(bad_request)?,
                     end_ns: s.end.try_into().map_err(bad_request)?,
                     failed: s.status.is_some_and(|s| s.code == 2),
-                    input_tokens: None,
-                    output_tokens: None,
-                    cost_usd: None,
-                    task_number: None,
+                    ..Span::default()
                 }
                 .push(super::attributes(&s.attributes), &mut spans)?;
             }
@@ -244,10 +261,12 @@ pub async fn endpoint(
         .check_batch(project.id, spans.len() as u32)
         .map_err(|retry_after| AppError::RateLimited { retry_after })?;
     sqlx::query("insert into trace_spans
-        (project_id,trace_id,span_id,parent_id,service,name,start_ns,end_ns,failed,input_tokens,output_tokens,cost_usd,task_number)
+        (project_id,trace_id,span_id,parent_id,service,name,start_ns,end_ns,failed,input_tokens,output_tokens,cost_usd,task_number,
+         operation,agent,provider,model,tool,cached_input_tokens,repairs)
         select $1, s.* from jsonb_to_recordset($2) as s(trace_id text,span_id text,parent_id text,
         service text,name text,start_ns bigint,end_ns bigint,failed boolean,input_tokens bigint,
-        output_tokens bigint,cost_usd float8,task_number bigint)
+        output_tokens bigint,cost_usd float8,task_number bigint,
+        operation text,agent text,provider text,model text,tool text,cached_input_tokens bigint,repairs bigint)
         order by trace_id,span_id on conflict do nothing")
         .bind(project.id).bind(sqlx::types::Json(spans)).execute(&state.db).await?;
     Ok(accepted(json))

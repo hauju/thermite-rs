@@ -410,6 +410,15 @@ pub async fn trace_endpoint(_user: &LoggedInData, slug: &str) -> Result<String, 
     Ok(format!("{base}/api/{}/otlp/v1/traces", project.id))
 }
 
+pub async fn agent_report(
+    _user: &LoggedInData,
+    slug: &str,
+) -> Result<thermite_core::api::agents::Report, AppError> {
+    thermite_core::api::agents::report(&thermite().db, slug)
+        .await
+        .map_err(app_error)
+}
+
 pub async fn recent_traces(
     _user: &LoggedInData,
     slug: &str,

@@ -34,7 +34,7 @@ use serde::Deserialize;
 use agent_setup::{EnvVar, Resource, Setup, Snippet, Verification, VerifyInput};
 use serde::Serialize;
 use thermite_core::api::{
-    admin, analyses, fixes, issues, monitors, projects, releases, stats, traces, triage,
+    admin, agents, analyses, fixes, issues, monitors, projects, releases, stats, traces, triage,
 };
 use thermite_core::{AppError, AppResult};
 
@@ -478,6 +478,84 @@ impl McpTools {
             traces::recent(self.db(), &input.project, true, None)
                 .await
                 .map(|traces| serde_json::json!({ "traces": traces })),
+        )
+    }
+
+    #[tool(
+        description = "Agent runs, runs with failed spans, p95 duration in ns, tokens and reported USD cost over the last 24 hours. One trace is one run."
+    )]
+    pub async fn get_agent_stats(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ProjectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate(&parts).await?;
+        present(
+            async {
+                let id = traces::project(self.db(), &input.project).await?;
+                agents::stats(self.db(), id).await
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "Compare the 20 most called models by provider over the last 24 hours. Includes failures, tokens, reported USD and p95 in ns."
+    )]
+    pub async fn compare_models(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ProjectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate(&parts).await?;
+        present(
+            async {
+                let id = traces::project(self.db(), &input.project).await?;
+                agents::models(self.db(), id)
+                    .await
+                    .map(|rows| serde_json::json!({"models":rows}))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "The 20 slowest tools by p95 duration in ns over the last 24 hours. Pass slowest_trace_id to get_trace."
+    )]
+    pub async fn list_slow_tools(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ProjectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate(&parts).await?;
+        present(
+            async {
+                let id = traces::project(self.db(), &input.project).await?;
+                agents::tools(self.db(), id)
+                    .await
+                    .map(|rows| serde_json::json!({"tools":rows}))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
+        description = "The 10 agent traces with the highest reported USD cost in the last 24 hours. Missing costs are excluded."
+    )]
+    pub async fn list_expensive_runs(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<ProjectRef>,
+    ) -> Result<CallToolResult, McpError> {
+        self.authenticate(&parts).await?;
+        present(
+            async {
+                let id = traces::project(self.db(), &input.project).await?;
+                agents::expensive(self.db(), id)
+                    .await
+                    .map(|rows| serde_json::json!({"runs":rows}))
+            }
+            .await,
         )
     }
 

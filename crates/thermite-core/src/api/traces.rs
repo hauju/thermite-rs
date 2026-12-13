@@ -40,6 +40,13 @@ pub struct Span {
     pub output_tokens: Option<i64>,
     pub cost_usd: Option<f64>,
     pub task_number: Option<i64>,
+    pub operation: Option<String>,
+    pub agent: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub tool: Option<String>,
+    pub cached_input_tokens: Option<i64>,
+    pub repairs: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -73,7 +80,7 @@ pub async fn detail(
     Ok(Json(get(&state.db, &slug, &id).await?))
 }
 
-async fn project(db: &PgPool, slug: &str) -> AppResult<i64> {
+pub async fn project(db: &PgPool, slug: &str) -> AppResult<i64> {
     sqlx::query_scalar("select id from projects where slug=$1")
         .bind(slug)
         .fetch_optional(db)

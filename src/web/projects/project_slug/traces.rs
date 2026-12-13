@@ -4,7 +4,7 @@ use crate::errors_data::{get_trace, recent_traces, trace_endpoint};
 use crate::models::errors::{ago, thousands};
 use crate::web::ctx::{WebResultExt, require_user};
 use crate::web::ui::app_shell;
-use thermite_core::api::traces::{Summary, Trace};
+use thermite_core::api::traces::{Span, Summary, Trace};
 use topcoat::{
     Result,
     context::Cx,
@@ -81,6 +81,9 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                             "Failed"
                         </a>
                     </div>
+                    <a class="btn btn-sm btn-outline" href=(format!("{board}/agents"))>
+                        "Agent analytics"
+                    </a>
                     <form method="get" action=(&base) class="flex items-center gap-2">
                         <input
                             class="input input-sm font-mono"
@@ -166,7 +169,7 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
     })
 }
 
-fn duration(ns: i64) -> String {
+pub(super) fn duration(ns: i64) -> String {
     if ns < 1_000_000 {
         format!("{:.0} µs", ns as f64 / 1e3)
     } else if ns < 1_000_000_000 {
@@ -176,12 +179,12 @@ fn duration(ns: i64) -> String {
     }
 }
 
-fn tokens(input: Option<i64>, output: Option<i64>) -> String {
+pub(super) fn tokens(input: Option<i64>, output: Option<i64>) -> String {
     let n = |v: Option<i64>| v.map(thousands).unwrap_or_else(|| "—".into());
     format!("{} / {}", n(input), n(output))
 }
 
-fn cost(usd: Option<f64>) -> String {
+pub(super) fn cost(usd: Option<f64>) -> String {
     usd.map_or_else(|| "—".into(), |amount| format!("${amount:.4}"))
 }
 
@@ -204,11 +207,57 @@ fn bar(row: &Summary, start: i64, end: i64) -> String {
     format!("left:{left:.4}%;width:{width:.4}%")
 }
 
+// Walk parents before their children, retaining start order between siblings.
+// Missing parents become roots. A disconnected cycle is visited once, without recursion.
+fn tree(spans: &[Span]) -> Vec<(&Span, usize, Option<&Span>)> {
+    use std::collections::{HashMap, HashSet};
+    let by_id: HashMap<_, _> = spans.iter().map(|s| (s.span_id.as_str(), s)).collect();
+    let mut children = HashMap::<&str, Vec<&Span>>::new();
+    let mut roots = Vec::new();
+    for span in spans {
+        match span.parent_id.as_deref() {
+            Some(id) if by_id.contains_key(id) => children.entry(id).or_default().push(span),
+            _ => roots.push(span),
+        }
+    }
+    let mut rows = Vec::with_capacity(spans.len());
+    let mut seen = HashSet::new();
+    for root in roots.into_iter().chain(spans) {
+        if seen.contains(root.span_id.as_str()) {
+            continue;
+        }
+        let mut stack = vec![(root, 0, None)];
+        while let Some((span, depth, parent)) = stack.pop() {
+            if !seen.insert(span.span_id.as_str()) {
+                continue;
+            }
+            rows.push((span, depth, parent));
+            if let Some(group) = children.get(span.span_id.as_str()) {
+                stack.extend(
+                    group
+                        .iter()
+                        .rev()
+                        .map(|child| (*child, depth + 1, Some(span))),
+                );
+            }
+        }
+    }
+    rows
+}
+
+fn handoff(parent: &Span, child: &Span) -> Option<String> {
+    if let (Some(a), Some(b)) = (&parent.agent, &child.agent)
+        && a != b
+    {
+        return Some(format!("{a} → {b}"));
+    }
+    (parent.service != child.service).then(|| format!("{} → {}", parent.service, child.service))
+}
+
 #[component]
 async fn timeline(cx: &Cx, trace: &Trace) -> Result<impl View> {
     let row = &trace.summary;
-    let ids: std::collections::HashSet<_> =
-        trace.spans.iter().map(|s| s.span_id.as_str()).collect();
+    let rows = tree(&trace.spans);
     Ok(view! {
         <section class="space-y-4">
             <div class="flex flex-wrap gap-3 items-center">
@@ -243,7 +292,7 @@ async fn timeline(cx: &Cx, trace: &Trace) -> Result<impl View> {
                 <table class="table table-sm">
                     <thead>
                         <tr>
-                            <th>"Service / operation"</th>
+                            <th>"Span tree · service / operation"</th>
                             <th class="w-1/2">"Timeline"</th>
                             <th>"Duration"</th>
                             <th>"Tokens in / out"</th>
@@ -251,34 +300,59 @@ async fn timeline(cx: &Cx, trace: &Trace) -> Result<impl View> {
                         </tr>
                     </thead>
                     <tbody>
-                        for span in &trace.spans {
+                        for (span, depth, parent) in rows {
                             <tr
                                 id=(format!("span-{}", span.span_id))
                                 class="target:bg-base-200"
                             >
                                 <td>
-                                    <div class="text-xs text-muted">
-                                        (&span.service)
-                                        if let Some(task) = span.task_number {
-                                            (format!(" · #{task}"))
+                                    <div style=(format!("padding-left:{}rem", depth.min(8)))>
+                                        if let Some(source) = parent {
+                                            if let Some(route) = handoff(source, span) {
+                                                <div class="text-primary text-xs font-medium break-all">
+                                                    (route)
+                                                </div>
+                                            }
                                         }
+                                        <div class="text-xs text-muted">
+                                            if depth > 0 {
+                                                "└ "
+                                            }
+                                            (&span.service)
+                                            if let Some(task) = span.task_number {
+                                                (format!(" · #{task}"))
+                                            }
+                                        </div>
+                                        <div class="font-medium break-all">
+                                            if span.failed {
+                                                <span class="text-error">"Failed · "</span>
+                                            }
+                                            (&span.name)
+                                        </div>
+                                        <div
+                                            class="flex flex-wrap gap-2 text-xs text-muted break-all"
+                                        >
+                                            if let Some(name) = &span.agent {
+                                                <span>(name)</span>
+                                            }
+                                            if let Some(model) = &span.model {
+                                                <span>(model)</span>
+                                            }
+                                            if let Some(tool) = &span.tool {
+                                                <span>(tool)</span>
+                                            }
+                                            if let Some(n) = span.repairs {
+                                                <span>(format!("{n} repairs"))</span>
+                                            }
+                                            if let Some(source) = parent {
+                                                <a class="link" href=(format!("#span-{}", source.span_id))>
+                                                    "Parent span"
+                                                </a>
+                                            } else if span.parent_id.is_some() {
+                                                <span>"Parent unavailable"</span>
+                                            }
+                                        </div>
                                     </div>
-                                    <div class="font-medium break-all">
-                                        if span.failed {
-                                            <span class="text-error">"Failed · "</span>
-                                        }
-                                        (&span.name)
-                                    </div>
-                                    if let Some(parent) = &span.parent_id {
-                                        if ids.contains(parent.as_str()) {
-                                            <a
-                                                class="link text-xs text-muted"
-                                                href=(format!("#span-{parent}"))
-                                            >
-                                                "Parent span"
-                                            </a>
-                                        }
-                                    }
                                 </td>
                                 <td>
                                     <div
@@ -312,4 +386,68 @@ async fn timeline(cx: &Cx, trace: &Trace) -> Result<impl View> {
             </div>
         </section>
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tree_handles_late_parents_orphans_and_cycles_once() {
+        let span = |id: &str, parent: Option<&str>, service: &str| Span {
+            span_id: id.into(),
+            parent_id: parent.map(str::to_owned),
+            service: service.into(),
+            name: "test".into(),
+            start_ns: 1,
+            end_ns: 2,
+            failed: false,
+            input_tokens: None,
+            output_tokens: None,
+            cost_usd: None,
+            task_number: None,
+            operation: None,
+            agent: None,
+            provider: None,
+            model: None,
+            tool: None,
+            cached_input_tokens: None,
+            repairs: None,
+        };
+        let mut spans = [
+            span("child", Some("root"), "ci"),
+            span("root", None, "crew"),
+            span("sibling", Some("root"), "crew"),
+            span("orphan", Some("gone"), "ci"),
+            span("a", Some("b"), "ci"),
+            span("b", Some("a"), "ci"),
+        ];
+        let rows = tree(&spans);
+        let order: Vec<_> = rows
+            .iter()
+            .map(|(s, d, _)| (s.span_id.as_str(), *d))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("root", 0),
+                ("child", 1),
+                ("sibling", 1),
+                ("orphan", 0),
+                ("a", 0),
+                ("b", 1)
+            ]
+        );
+        assert_eq!(
+            handoff(rows[1].2.unwrap(), rows[1].0).as_deref(),
+            Some("crew → ci")
+        );
+        assert_eq!(handoff(&spans[1], &spans[2]), None);
+        spans[1].agent = Some("planner".into());
+        spans[2].agent = Some("reviewer".into());
+        assert_eq!(
+            handoff(&spans[1], &spans[2]).as_deref(),
+            Some("planner → reviewer")
+        );
+    }
 }

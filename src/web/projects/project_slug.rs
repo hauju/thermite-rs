@@ -5,6 +5,7 @@
 //! bulk bar is a POST form around the list. `assets/js/issues.js` adds keyboard triage and
 //! keeps the board current, and none of it is needed for the page to work.
 
+pub mod agents;
 pub mod settings;
 pub mod traces;
 
@@ -422,6 +423,12 @@ async fn header(cx: &Cx, project: &ProjectSummary, can_write: bool) -> Result<im
                     class="btn btn-sm btn-outline"
                 >
                     "Traces"
+                </a>
+                <a
+                    href=(format!("/projects/{}/agents", project.slug))
+                    class="btn btn-sm btn-outline"
+                >
+                    "Agents"
                 </a>
                 <a href=(settings) class="btn btn-sm btn-outline shrink-0">
                     icon(data: lucide::SETTINGS)

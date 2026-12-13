@@ -147,6 +147,10 @@ from someone who knows the system is worth more than another pass over the stack
 | `get_event` | One event by the id the SDK assigned it — the id that appears in your logs |
 | `project_stats` | Error rate over time, unresolved, new and regressed counts |
 | `release_health` | Sessions and crash-free rate per release |
+| `get_agent_stats` | Runs, failed spans by run, p95 duration, reported tokens and cost in the last 24 hours |
+| `compare_models` | Up to 20 models by call volume, grouped by provider, with latency, failures, tokens and cost |
+| `list_slow_tools` | Up to 20 tools by p95 duration, with the slowest trace ID for each |
+| `list_expensive_runs` | Up to 10 traces by reported USD cost, excluding unknown costs |
 | `list_failed_traces` | Returns a `traces` array with up to 50 recent traces containing failed spans in `project` |
 | `get_trace` | Timeline, usage and related issue IDs for `project` and `trace_id` |
 | `list_monitors` | Cron monitors and their current status — see [Cron monitoring](/docs/guides/cron) |
