@@ -1,13 +1,14 @@
 # yaml-language-server: $schema=https://platform.claude.com/schemas/ant/beta/vault.json
 # Holds the Thermite API key the agent authenticates to /mcp with. The credential itself is not
-# managed by `ant apply`. Migration 0032 deletes the shared demo account and its keys.
-# Sign in on the target instance with the admin email and password first.
-# Select instance (org 1), then mint a fresh oat_ key in Settings for this vault.
-# Keep secrets out of this file. To add the credential:
+# managed by `ant apply`. The file keeps its old name so `ant apply` updates the vault in
+# claude-lock.json instead of creating a second one; it pointed at demo.thermite.rs until that
+# instance was retired (2026-12-14).
+# Mint the key on thermite.rs (Settings -> API keys, organization `instance`), then add it
+# without putting it in a file:
 #
 #   ant beta:vaults:credentials create --vault-id "$(jq -r '.resources["./vaults/thermite-demo.yaml"].id' claude-lock.json)" \
-#     --display-name "demo.thermite.rs API key" \
-#     --auth '{type: static_bearer, mcp_server_url: https://demo.thermite.rs/mcp, token: oat_...}'
+#     --display-name "thermite.rs API key" \
+#     --auth '{type: static_bearer, mcp_server_url: https://thermite.rs/mcp, token: oat_...}'
 #
 # The URL must match the agent's mcp_servers entry; Anthropic matches credentials to servers by URL.
-display_name: Thermite demo
+display_name: Thermite

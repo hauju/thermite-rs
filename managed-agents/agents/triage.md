@@ -8,7 +8,7 @@ model:
 mcp_servers:
   - type: url
     name: thermite
-    url: https://demo.thermite.rs/mcp
+    url: https://thermite.rs/mcp
 tools:
   - type: mcp_toolset
     mcp_server_name: thermite
