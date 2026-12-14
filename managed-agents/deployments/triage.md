@@ -4,10 +4,11 @@ name: Thermite triage
 description: Hourly sweep of thermite.rs's triage queue. Thermite's lease model makes overlapping runs safe.
 agent: ../agents/triage.md
 environment_id: ../environments/cloud.yaml
-# `ant apply` does not resolve a path here, so this is the id from claude-lock.json for
-# ./vaults/thermite-demo.yaml.
+# `ant apply` does not resolve a path here: apply `vaults` first, then put the id it wrote to
+# claude-lock.json for ./vaults/thermite-demo.yaml here. Not deployed since 2026-12-14 (the
+# previous deployment and vault were removed when demo.thermite.rs was retired).
 vault_ids:
-  - vlt_011CfoZoE1Q3JmHsUNCqXpAJ
+  - vlt_REPLACE_WITH_VAULT_ID
 # An empty run costs a few cents; a run that finds work is bounded by the budget below.
 schedule:
   type: cron

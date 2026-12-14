@@ -12,6 +12,10 @@ deployments/triage.md       hourly: one session that drains the queue
 claude-lock.json            written by `ant apply`; maps each file to its resource id — commit it
 ```
 
+**Not running (2026-12-14).** The agent definition and environment exist; the deployment and
+vault were removed with demo.thermite.rs. To run it: `ant apply vaults`, put the new vault id
+into `deployments/triage.md`, add the key (below), then `ant apply deployments`.
+
 ## Apply
 
 From this directory (the lockfile lives here):
