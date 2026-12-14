@@ -1,7 +1,7 @@
 ---
 # yaml-language-server: $schema=https://platform.claude.com/schemas/ant/beta/deployment.json
-name: Thermite triage (demo)
-description: Hourly sweep of demo.thermite.rs's triage queue. Thermite's lease model makes overlapping runs safe.
+name: Thermite triage
+description: Hourly sweep of thermite.rs's triage queue. Thermite's lease model makes overlapping runs safe.
 agent: ../agents/triage.md
 environment_id: ../environments/cloud.yaml
 # `ant apply` does not resolve a path here, so this is the id from claude-lock.json for
