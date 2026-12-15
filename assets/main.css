@@ -116,6 +116,31 @@ body {
     border-color: transparent;
 }
 
+/* The mobile drawer always has room for labels. */
+@media (min-width: 64rem) {
+    [data-compact-sidebar] [data-sidebar] {
+        width: 4rem;
+        /* DaisyUI's drawer translation would clip the fixed account menu to the rail. */
+        translate: none;
+        will-change: auto;
+    }
+
+    [data-compact-sidebar] [data-sidebar] :is(.sidebar-head a, .sidebar-label) {
+        display: none;
+    }
+
+    [data-compact-sidebar] [data-sidebar] :is(.nav-link, .project-switch, .sidebar-head) {
+        justify-content: center;
+        font-size: 1rem;
+    }
+
+    [data-compact-sidebar] [data-sidebar] .dropdown-content {
+        position: fixed;
+        bottom: 3.5rem;
+        left: 0.75rem;
+    }
+}
+
 /* ── Nav links ──
    Quiet text links; the current page is a raised base-100 pill. */
 

@@ -1,7 +1,7 @@
 //! `/projects/{slug}`: one project's board — rate over time, current state, and what is broken.
 //!
 //! Every filter lives in the URL, so a view survives a reload and can be shared or linked to
-//! from an alert. The segmented controls are links, the dropdowns and search a GET form; the
+//! from an alert. The status tabs are links, the dropdowns and search a GET form; the
 //! bulk bar is a POST form around the list. `assets/js/issues.js` adds keyboard triage and
 //! keeps the board current, and none of it is needed for the page to work.
 
@@ -158,13 +158,17 @@ impl IssueFilters {
         out.finish()
     }
 
-    fn href(&self, slug: &str) -> String {
+    fn suffix(&self) -> String {
         let query = self.query_string();
         if query.is_empty() {
-            format!("/projects/{slug}")
+            String::new()
         } else {
-            format!("/projects/{slug}?{query}")
+            format!("?{query}")
         }
+    }
+
+    fn href(&self, slug: &str) -> String {
+        format!("/projects/{slug}{}", self.suffix())
     }
 
     /// This board with one change, back on the first page. Normalised the way the URL is, so a
@@ -195,6 +199,13 @@ impl IssueFilters {
             ..self.clone()
         }
     }
+}
+
+/// Only carry board parameters through issue links, never the selected event or a redirect URL.
+pub(in crate::web) fn board_suffix(cx: &Cx) -> String {
+    query_params::<FilterQuery>(cx)
+        .map(|query| IssueFilters::new(query).suffix())
+        .unwrap_or_default()
 }
 
 #[page]
@@ -288,7 +299,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
     .web()?;
     let has_next = rows.len() as i64 > PAGE;
     rows.truncate(PAGE as usize);
-    let here = filters.href(&slug);
+    let suffix = filters.suffix();
 
     Ok(view! {
         app_shell(
@@ -310,14 +321,19 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
                 if releases.iter().any(|r| r.sessions > 0) {
                     release_health_card(releases: &releases)
                 }
-                filter_bar(filters: &filters, slug: &slug, envs: &envs, comps: &comps)
+                filter_bar(
+                    filters: &filters,
+                    project: &project,
+                    envs: &envs,
+                    comps: &comps
+                )
                 if rows.is_empty() {
                     empty_list(filters: &filters, slug: &slug)
                 } else {
                     issue_list(
                         rows: &rows,
                         slug: &slug,
-                        here: &here,
+                        suffix: &suffix,
                         can_write: can_write
                     )
                     <div class="flex justify-center gap-2 mt-3">
@@ -497,45 +513,24 @@ async fn stats_card(
                             </div>
                         </div>
                     </div>
-                    segmented(
-                        options: &[("24h", "24h"), ("7d", "7d"), ("30d", "30d")],
-                        key: "window",
-                        current: filters.window(),
-                        filters: filters,
-                        slug: slug
-                    )
+                    <div class="join">
+                        for window in ["24h", "7d", "30d"] {
+                            <a
+                                href=(filters.with("window", window).href(slug))
+                                class=(if filters.window() == window {
+                                    "join-item btn btn-sm btn-on"
+                                } else {
+                                    "join-item btn btn-sm btn-ghost border-base-300"
+                                })
+                                aria-current=((filters.window() == window).then_some("true"))
+                            >
+                                (window)
+                            </a>
+                        }
+                    </div>
                 </div>
                 rate_chart(series: &stats.series, resolution: &stats.resolution)
             </div>
-        </div>
-    })
-}
-
-/// A joined row of links, one per option, the current one pressed.
-#[component]
-async fn segmented(
-    cx: &Cx,
-    options: &[(&'static str, &'static str)],
-    key: &'static str,
-    current: &str,
-    filters: &IssueFilters,
-    slug: &str,
-) -> Result<impl View> {
-    Ok(view! {
-        <div class="join">
-            for (value, label) in options {
-                <a
-                    href=(filters.with(key, value).href(slug))
-                    class=(if current == *value {
-                        "join-item btn btn-sm btn-on"
-                    } else {
-                        "join-item btn btn-sm btn-outline"
-                    })
-                    aria-current=((current == *value).then_some("true"))
-                >
-                    (*label)
-                </a>
-            }
         </div>
     })
 }
@@ -567,10 +562,11 @@ fn dropped_breakdown(by_reason: &std::collections::BTreeMap<String, i64>) -> Str
 async fn filter_bar(
     cx: &Cx,
     filters: &IssueFilters,
-    slug: &str,
+    project: &ProjectSummary,
     envs: &[String],
     comps: &[String],
 ) -> Result<impl View> {
+    let slug = &project.slug;
     let action = format!("/projects/{slug}");
     let tag_label = filters.tag.as_deref().map(|tag| {
         tag.split_once(':')
@@ -579,47 +575,80 @@ async fn filter_bar(
     });
     let clear_tag = filters.with("tag", "").href(slug);
     Ok(view! {
-        // The segmented controls stay one row that scrolls sideways on a phone, rather than
-        // wrapping into three that push the first issue off the screen.
-        <div
-            class="flex items-center gap-2 mb-2 overflow-x-auto sm:flex-wrap sm:overflow-visible [scrollbar-width:none]"
+        <nav
+            aria-label="Issue status"
+            class="flex items-center gap-4 sm:gap-6 border-b border-base-300 mb-3 overflow-x-auto"
         >
-            segmented(
-                options: &[
-                    ("unresolved", "unresolved"),
-                    ("resolved", "resolved"),
-                    ("ignored", "ignored"),
-                    ("all", "all"),
-                ],
-                key: "status",
-                current: filters.status(),
-                filters: filters,
-                slug: slug
-            )
-            <div class="flex items-center gap-2 shrink-0">
-                <span
-                    class="text-xs uppercase tracking-wide text-subtle hidden sm:inline"
+            for (value, label) in [
+                ("unresolved", "Unresolved"),
+                ("resolved", "Resolved"),
+                ("ignored", "Ignored"),
+                ("all", "All"),
+            ] {
+                <a
+                    href=(filters.with("status", value).href(slug))
+                    class="flex items-center gap-1.5 py-2 text-sm font-medium border-b-2 border-transparent text-base-content/70 hover:text-base-content aria-[current=true]:border-primary aria-[current=true]:text-base-content focus-visible:-outline-offset-2"
+                    aria-current=((filters.status() == value).then_some("true"))
                 >
-                    "Sort"
-                </span>
-                segmented(
-                    options: &[
-                        ("events", "most events"),
-                        ("users", "most users"),
-                        ("last_seen", "most recent"),
-                    ],
-                    key: "sort",
-                    current: filters.sort(),
-                    filters: filters,
-                    slug: slug
-                )
-            </div>
+                    (label)
+                    if value == "unresolved" {
+                        <span
+                            class="rounded-md bg-base-content/10 px-1.5 text-xs tabular-nums"
+                            title="Unresolved in this project"
+                        >
+                            (thousands(project.unresolved_issues))
+                        </span>
+                    }
+                </a>
+            }
+        </nav>
+        <form
+            method="get"
+            action=(action)
+            class="flex w-full flex-wrap items-center gap-2 mb-4"
+            data-filter-form=""
+        >
+            for (key, value) in [
+                ("status", &filters.status),
+                ("window", &filters.window),
+                ("tag", &filters.tag),
+            ] {
+                if let Some(value) = value {
+                    <input type="hidden" name=(key) value=(value)>
+                }
+            }
+            <label class="input input-sm border-base-300 flex-1 min-w-36">
+                <span class="text-muted">icon(data: lucide::SEARCH)</span>
+                <input
+                    class="min-w-0 grow"
+                    type="search"
+                    name="q"
+                    placeholder="Search issues…"
+                    aria-label="Search issue titles"
+                    value=(filters.q())
+                >
+            </label>
+            <select
+                name="sort"
+                class="select select-sm border-base-300 w-auto"
+                aria-label="Sort issues by"
+            >
+                for (value, label) in [
+                    ("events", "Most events"),
+                    ("users", "Most users"),
+                    ("last_seen", "Most recent"),
+                ] {
+                    <option value=(value) selected=(filters.sort() == value)>
+                        (label)
+                    </option>
+                }
+            </select>
             // A tag filter arrives from an issue's tag distribution. It takes the one tag slot
             // the API offers, so the component select steps aside while it is set rather than
             // pretending both apply.
             if let Some(label) = tag_label {
-                <span class="badge badge-neutral gap-1.5 h-8 shrink-0">
-                    <span class="font-mono text-xs">(label)</span>
+                <span class="badge badge-neutral gap-1.5 h-8 max-w-full">
+                    <span class="font-mono text-xs truncate">(label)</span>
                     <a
                         href=(clear_tag)
                         class="btn btn-ghost btn-xs btn-circle"
@@ -629,31 +658,11 @@ async fn filter_bar(
                     </a>
                 </span>
             }
-        </div>
-        // The dropdowns and the search box are one GET form; the other filters ride along as
-        // hidden fields so changing one keeps the rest. Enter submits the search and issues.js
-        // submits a changed select, so the button is only there for the screen reader.
-        <form
-            method="get"
-            action=(action)
-            class="flex w-full items-center gap-2 mb-4"
-            data-filter-form=""
-        >
-            for (key, value) in [
-                ("status", &filters.status),
-                ("sort", &filters.sort),
-                ("window", &filters.window),
-                ("tag", &filters.tag),
-            ] {
-                if let Some(value) = value {
-                    <input type="hidden" name=(key) value=(value)>
-                }
-            }
             // Only worth showing once there is something to choose between.
             if envs.len() > 1 {
                 <select
                     name="env"
-                    class="select select-sm w-auto"
+                    class="select select-sm w-auto max-w-full border-base-300"
                     aria-label="Filter by environment"
                 >
                     <option value="all">"all environments"</option>
@@ -670,7 +679,7 @@ async fn filter_bar(
             if !comps.is_empty() && filters.tag.is_none() {
                 <select
                     name="component"
-                    class="select select-sm w-auto"
+                    class="select select-sm w-auto max-w-full border-base-300"
                     aria-label="Filter by component"
                 >
                     <option value="all">"all components"</option>
@@ -681,15 +690,9 @@ async fn filter_bar(
                     }
                 </select>
             }
-            <input
-                class="input input-sm flex-1 min-w-0"
-                type="search"
-                name="q"
-                placeholder="Search titles…"
-                aria-label="Search titles"
-                value=(filters.q())
-            >
-            <button type="submit" class="sr-only">"Search"</button>
+            <noscript>
+                <button type="submit" class="btn btn-sm">"Apply"</button>
+            </noscript>
         </form>
     })
 }
@@ -730,13 +733,17 @@ async fn issue_list(
     cx: &Cx,
     rows: &[IssueRow],
     slug: &str,
-    here: &str,
+    suffix: &str,
     can_write: bool,
 ) -> Result<impl View> {
     let action = format!("/projects/{slug}/status");
     Ok(view! {
         <form method="post" action=(action) class="group" data-bulk-form="">
-            <input type="hidden" name="back" value=(here)>
+            <input
+                type="hidden"
+                name="back"
+                value=(format!("/projects/{slug}{suffix}"))
+            >
             if can_write {
                 org_field()
                 <div
@@ -790,7 +797,7 @@ async fn issue_list(
                 class="flex flex-col rounded-xl border border-base-300 bg-base-200 divide-y divide-base-300 overflow-hidden group-has-checked:mb-28 sm:group-has-checked:mb-0"
             >
                 for row in rows {
-                    issue_card(row: row, selectable: can_write)
+                    issue_card(row: row, selectable: can_write, suffix: suffix)
                 }
             </div>
         </form>
@@ -804,8 +811,8 @@ async fn issue_list(
 /// Every numeric column is always rendered at a fixed width, empty or not: a row that skipped
 /// one shifted its neighbours, and a column that moves cannot be scanned down.
 #[component]
-async fn issue_card(cx: &Cx, row: &IssueRow, selectable: bool) -> Result<impl View> {
-    let href = format!("/issues/{}", row.id);
+async fn issue_card(cx: &Cx, row: &IssueRow, selectable: bool, suffix: &str) -> Result<impl View> {
+    let href = format!("/issues/{}{suffix}", row.id);
     let label = format!("Select issue {}", row.id);
     Ok(view! {
         <div
@@ -1209,6 +1216,20 @@ mod tests {
         ]));
         assert_eq!(defaults, IssueFilters::default());
         assert_eq!(defaults.href("checkout"), "/projects/checkout");
+    }
+
+    #[test]
+    fn issue_navigation_carries_only_board_filters() {
+        let (parts, _) = axum::http::Request::builder()
+            .uri("/issues/1?event=2&status=all&sort=users&env=prod&q=a%26b&page=3&back=other")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let cx = topcoat::context::Cx::new().with(parts);
+        assert_eq!(
+            super::board_suffix(&cx),
+            "?status=all&sort=users&env=prod&q=a%26b&page=3"
+        );
     }
 
     #[test]

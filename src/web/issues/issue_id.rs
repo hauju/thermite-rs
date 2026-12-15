@@ -31,6 +31,7 @@ use crate::models::repo_links::{SourceLinks, commit_url, compare_url};
 use crate::web::components::level_icon;
 use crate::web::ctx::{WebResultExt, done, reader, require_org, sign_in_url};
 use crate::web::lucide;
+use crate::web::projects::project_slug::board_suffix;
 use crate::web::ui::{app_shell, org_field};
 
 module_param!(pub issue_id: i64 else bad_request);
@@ -81,7 +82,8 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
 
     let badge = format!("badge {} badge-outline gap-1.5", level_class(&detail.level));
     let board = format!("/projects/{}", detail.project_slug);
-    let action = format!("/issues/{id}/status");
+    let suffix = board_suffix(cx);
+    let action = format!("/issues/{id}/status{suffix}");
     let id_label = format!("#{id}");
     let first_seen_link = detail
         .first_seen_release
@@ -114,11 +116,11 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
             <div class="flex flex-col gap-6">
                 <div>
                     <a
-                        href=(&board)
+                        href=(format!("{board}{suffix}"))
                         class="inline-flex items-center gap-1.5 text-sm text-muted hover:text-base-content"
                     >
                         icon(data: lucide::ARROW_LEFT)
-                        (&detail.project_slug)
+                        (format!("Back to issues · {}", detail.project_slug))
                     </a>
                     <div
                         class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mt-3"
@@ -386,7 +388,7 @@ struct Status {
 async fn status_change(cx: &Cx, Form(form): Form<Status>) -> Result<SeeOther> {
     let user = require_org(cx, form.org).await?;
     let id = *issue_id(cx)?;
-    let back = format!("/issues/{id}");
+    let back = format!("/issues/{id}{}", board_suffix(cx));
     let (status, in_next_release) = match form.action.as_str() {
         "resolve" => ("resolved", false),
         "resolve_next" => ("resolved", true),
@@ -418,7 +420,7 @@ struct Note {
 async fn note(cx: &Cx, Form(form): Form<Note>) -> Result<SeeOther> {
     let user = require_org(cx, form.org).await?;
     let id = *issue_id(cx)?;
-    let back = format!("/issues/{id}#analysis");
+    let back = format!("/issues/{id}{}#analysis", board_suffix(cx));
     let outcome = if form.text.trim().is_empty() {
         Err(AppError::Validation("A note needs some text.".into()))
     } else {
@@ -654,7 +656,7 @@ async fn regression_range(
 /// One textarea and a button. Kept deliberately smaller than the agent cards around it.
 #[component]
 async fn note_form(cx: &Cx, issue_id: i64) -> Result<impl View> {
-    let action = format!("/issues/{issue_id}/note");
+    let action = format!("/issues/{issue_id}/note{}", board_suffix(cx));
     Ok(view! {
         <form
             method="post"
@@ -826,11 +828,13 @@ async fn event_nav(
     let count = refs.len();
     let last = count.saturating_sub(1);
     let current = refs.get(position);
+    let suffix = board_suffix(cx);
+    let separator = if suffix.is_empty() { '?' } else { '&' };
     let at = move |pos: usize| {
         if pos == 0 {
-            format!("/issues/{issue_id}#event")
+            format!("/issues/{issue_id}{suffix}#event")
         } else {
-            format!("/issues/{issue_id}?event={pos}#event")
+            format!("/issues/{issue_id}{suffix}{separator}event={pos}#event")
         }
     };
     let steps = [

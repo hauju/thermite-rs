@@ -2,6 +2,7 @@
 // flash, then wires every [data-theme-toggle] button and registers the PWA worker.
 (function () {
     var root = document.documentElement;
+    try { root.toggleAttribute("data-compact-sidebar", localStorage.getItem("compact-sidebar") === "1"); } catch (e) {}
     var apply = function (dark) {
         root.setAttribute("data-theme", dark ? "dark" : "light");
         root.setAttribute("data-color-mode", dark ? "dark" : "light");

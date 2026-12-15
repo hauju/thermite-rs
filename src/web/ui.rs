@@ -307,15 +307,29 @@ pub async fn app_shell(
                     <label for="dashboard-drawer" class="drawer-overlay"></label>
                     <aside
                         class="border-r border-base-300 w-64 min-h-full flex flex-col"
+                        data-sidebar=(user.is_some().then_some(""))
                     >
-                        <div class="p-4">brand()</div>
+                        <div class="sidebar-head flex items-center justify-between p-4">
+                            brand()
+                            if user.is_some() {
+                                <button
+                                    type="button"
+                                    class="btn btn-ghost btn-sm btn-square hidden lg:inline-flex text-muted text-base"
+                                    data-sidebar-toggle=""
+                                    aria-label="Toggle sidebar"
+                                    title="Toggle sidebar"
+                                >
+                                    icon(data: lucide::PANEL_LEFT)
+                                </button>
+                            }
+                        </div>
                         if let Some(user) = &user {
                             <nav class="flex-1 p-3 flex flex-col gap-0.5">
                                 if user.orgs.len() > 1 {
                                     <form
                                         method="post"
                                         action="/dashboard/switch"
-                                        class="flex gap-1 mb-3"
+                                        class="sidebar-label flex gap-1 mb-3"
                                     >
                                         <select
                                             name="org"
@@ -336,95 +350,98 @@ pub async fn app_shell(
                                         </button>
                                     </form>
                                 } else {
-                                    <div class="px-3 mb-2 text-sm text-muted truncate">
+                                    <div class="sidebar-label px-3 mb-2 text-sm text-muted truncate">
                                         (user.org.label())
                                     </div>
                                 }
+                                <button
+                                    type="button"
+                                    data-palette-open=""
+                                    class="nav-link flex items-center text-sm font-medium text-base-content/70 w-full"
+                                    aria-haspopup="dialog"
+                                    aria-label="Jump to…"
+                                    title="Jump to… (⌘K)"
+                                >
+                                    <span class="shrink-0 opacity-80">
+                                        icon(data: lucide::SEARCH)
+                                    </span>
+                                    <span class="sidebar-label flex-1 text-left">
+                                        "Jump to…"
+                                    </span>
+                                    <kbd class="sidebar-label kbd kbd-xs">"⌘K"</kbd>
+                                </button>
+                                nav_item(
+                                    href: "/dashboard",
+                                    label: "Dashboard",
+                                    data: lucide::LAYOUT_DASHBOARD
+                                )
+                                nav_item(
+                                    href: "/projects",
+                                    label: "Projects",
+                                    data: lucide::LAYERS
+                                )
                                 if let Some(slug) = project {
-                                    nav_item(
-                                        href: "/dashboard",
-                                        label: "Dashboard",
-                                        data: lucide::LAYOUT_DASHBOARD
-                                    )
-                                    nav_item(
-                                        href: "/projects",
-                                        label: "All projects",
-                                        data: lucide::ARROW_LEFT
-                                    )
-                                    <button
-                                        type="button"
-                                        data-palette-open=""
-                                        class="flex items-center gap-2 my-3 p-2.5 text-sm font-medium border border-base-300 rounded-lg bg-base-100 hover:border-primary/60"
-                                        aria-haspopup="dialog"
-                                        title="Switch project (⌘K)"
+                                    let current = projects.iter().find(|p| p.slug == slug);
+                                    let name = current.map_or(slug, |p| p.name.as_str());
+                                    <div
+                                        class="flex flex-col gap-0.5 my-3 py-3 border-y border-base-300"
                                     >
-                                        <span class="text-primary">
-                                            icon(data: lucide::LAYERS)
-                                        </span>
-                                        <span class="sr-only">"Switch project"</span>
-                                        <span class="truncate flex-1 text-left">
-                                            (projects
-                                                .iter()
-                                                .find(|p| p.slug == slug)
-                                                .map_or(slug, |p| p.name.as_str()))
-                                        </span>
-                                        <span class="text-muted">
-                                            icon(data: lucide::CHEVRONS_UP_DOWN)
-                                        </span>
-                                    </button>
-                                    nav_item(
-                                        href: format!("/projects/{slug}"),
-                                        label: "Issues",
-                                        data: lucide::CIRCLE_ALERT,
-                                        issue_board: true
-                                    )
-                                    nav_item(
-                                        href: format!("/projects/{slug}/traces"),
-                                        label: "Traces",
-                                        data: lucide::GIT_BRANCH
-                                    )
-                                    nav_item(
-                                        href: format!("/projects/{slug}/agents"),
-                                        label: "Agents",
-                                        data: lucide::BOT
-                                    )
-                                    if user.org.manages() {
+                                        <button
+                                            type="button"
+                                            data-palette-open=""
+                                            class="project-switch flex items-center gap-2 mb-1.5 p-2.5 text-sm font-medium border border-base-300 rounded-lg bg-base-100 hover:border-primary/60"
+                                            aria-haspopup="dialog"
+                                            aria-label=(format!(
+                                                "Switch project, current project {name}",
+                                            ))
+                                            title=(format!("Switch project · {name}"))
+                                        >
+                                            <span class="text-primary">
+                                                icon(data: lucide::FOLDER_KANBAN)
+                                            </span>
+                                            <span class="sidebar-label truncate flex-1 text-left">
+                                                (name)
+                                            </span>
+                                            <span class="sidebar-label text-muted">
+                                                icon(data: lucide::CHEVRONS_UP_DOWN)
+                                            </span>
+                                        </button>
                                         nav_item(
-                                            href: format!("/projects/{slug}/settings"),
-                                            label: "Project settings",
-                                            data: lucide::SETTINGS
+                                            href: format!("/projects/{slug}"),
+                                            label: "Issues",
+                                            data: lucide::CIRCLE_ALERT,
+                                            issue_board: true,
+                                            unresolved: current.map(|p| p.unresolved_issues)
                                         )
-                                    }
-                                } else {
-                                    <button
-                                        type="button"
-                                        data-palette-open=""
-                                        class="nav-link flex items-center text-sm font-medium text-base-content/70 w-full"
-                                    >
-                                        <span class="shrink-0 opacity-80">
-                                            icon(data: lucide::SEARCH)
-                                        </span>
-                                        <span class="flex-1 text-left">"Jump to…"</span>
-                                        <kbd class="kbd kbd-xs">"⌘K"</kbd>
-                                    </button>
-                                    nav_item(
-                                        href: "/dashboard",
-                                        label: "Dashboard",
-                                        data: lucide::LAYOUT_DASHBOARD
-                                    )
-                                    // Deliberately not a warning triangle: that is the brand mark's
-                                    // silhouette, and it renders right above this in the same sidebar.
-                                    nav_item(
-                                        href: "/projects",
-                                        label: "Projects",
-                                        data: lucide::LAYERS
-                                    )
-                                    nav_item(
-                                        href: "/playground",
-                                        label: "Playground",
-                                        data: lucide::FLASK_CONICAL
-                                    )
+                                        nav_item(
+                                            href: format!("/projects/{slug}/traces"),
+                                            label: "Traces",
+                                            data: lucide::GIT_BRANCH
+                                        )
+                                        nav_item(
+                                            href: format!("/projects/{slug}/agents"),
+                                            label: "Agents",
+                                            data: lucide::BOT
+                                        )
+                                        if user.org.manages() {
+                                            nav_item(
+                                                href: format!("/projects/{slug}/settings"),
+                                                label: "Project settings",
+                                                data: lucide::SETTINGS
+                                            )
+                                        }
+                                    </div>
                                 }
+                                nav_item(
+                                    href: "/playground",
+                                    label: "Playground",
+                                    data: lucide::FLASK_CONICAL
+                                )
+                                nav_item(
+                                    href: "/docs",
+                                    label: "Documentation",
+                                    data: lucide::BOOK_OPEN
+                                )
                             </nav>
                             user_menu(username: &user.username, email: &user.email)
                         } else {
@@ -467,6 +484,7 @@ async fn palette(cx: &Cx, projects: &[crate::models::errors::ProjectSummary]) ->
                 action="/jump"
                 class="modal-box p-0 max-w-lg overflow-hidden"
             >
+                <input type="hidden" name="from" value=(request::uri(cx).path())>
                 <label
                     class="flex items-center gap-2 px-4 py-3 border-b border-base-300"
                 >
@@ -490,7 +508,10 @@ async fn palette(cx: &Cx, projects: &[crate::models::errors::ProjectSummary]) ->
                     for project in projects {
                         <li>
                             <a
-                                href=(format!("/projects/{}", project.slug))
+                                href=(super::jump::project_href(
+                                    &project.slug,
+                                    request::uri(cx).path(),
+                                ))
                                 data-palette-project=""
                                 data-name=(project.name.to_lowercase())
                                 data-slug=(project.slug.to_lowercase())
@@ -554,14 +575,18 @@ async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
                 <div
                     tabindex="0"
                     role="button"
+                    aria-label=(format!("Account menu for {username}"))
+                    title=(username)
                     class="flex items-center gap-3 w-full cursor-pointer rounded-lg p-2 -m-2 hover:bg-base-300 transition-colors"
                 >
                     avatar(name: username)
-                    <div class="flex-1 min-w-0 text-left">
+                    <div class="sidebar-label flex-1 min-w-0 text-left">
                         <div class="text-sm font-medium truncate">(username)</div>
                         <div class="text-xs text-muted truncate">(email)</div>
                     </div>
-                    <span class="opacity-60">icon(data: lucide::CHEVRON_UP)</span>
+                    <span class="sidebar-label opacity-60">
+                        icon(data: lucide::CHEVRON_UP)
+                    </span>
                 </div>
                 <ul
                     tabindex="0"
@@ -571,12 +596,6 @@ async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
                         <a href="/settings">
                             icon(data: lucide::SETTINGS)
                             "Account settings"
-                        </a>
-                    </li>
-                    <li>
-                        <a href="/docs">
-                            icon(data: lucide::BOOK_OPEN)
-                            "Docs"
                         </a>
                     </li>
                     <li>
@@ -611,9 +630,16 @@ async fn nav_item(
     label: &'static str,
     data: IconData,
     #[default] issue_board: bool,
+    #[default] unresolved: Option<i64>,
 ) -> Result<impl View> {
     let path = request::uri(cx).path();
-    let active = path == href || (issue_board && path.starts_with("/issues/"));
+    let on_issue = issue_board && path.starts_with("/issues/");
+    let active = path == href || on_issue;
+    let href = if on_issue {
+        format!("{href}{}", super::projects::project_slug::board_suffix(cx))
+    } else {
+        href
+    };
     Ok(view! {
         <a
             href=(&href)
@@ -622,6 +648,8 @@ async fn nav_item(
             } else {
                 "nav-link flex items-center text-sm font-medium text-base-content/70"
             })
+            title=(label)
+            aria-label=(label)
             aria-current=(active.then_some("page"))
         >
             <span
@@ -633,7 +661,15 @@ async fn nav_item(
             >
                 icon(data: data)
             </span>
-            <span class="flex-1">(label)</span>
+            <span class="sidebar-label flex-1">(label)</span>
+            if let Some(n) = unresolved {
+                <span
+                    class="sidebar-label px-1.5 rounded-md bg-base-content/10 text-xs tabular-nums"
+                    title="Unresolved issues"
+                >
+                    (crate::models::errors::thousands(n))
+                </span>
+            }
         </a>
     })
 }

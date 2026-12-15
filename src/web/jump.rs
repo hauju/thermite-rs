@@ -45,13 +45,25 @@ pub const PAGES: [(&str, &str); 5] = [
 ];
 
 impl Target {
-    pub fn href(&self) -> String {
+    pub fn href(&self, from: &str) -> String {
         match self {
             Target::Issue(id) => format!("/issues/{id}"),
-            Target::Project { slug, .. } => format!("/projects/{slug}"),
+            Target::Project { slug, .. } => project_href(slug, from),
             Target::Page { href, .. } => href.to_string(),
         }
     }
+}
+
+/// Carry the section across projects, never a trace id or another project's filters.
+pub fn project_href(slug: &str, from: &str) -> String {
+    let section = match from
+        .strip_prefix("/projects/")
+        .and_then(|path| path.split_once('/'))
+    {
+        Some((_, section @ ("traces" | "agents" | "settings"))) => section,
+        _ => return format!("/projects/{slug}"),
+    };
+    format!("/projects/{slug}/{section}")
 }
 
 /// An issue id typed as `123` or `#123`. Anything else is a project search.
@@ -98,21 +110,21 @@ pub fn results(query: &str, projects: &[ProjectSummary]) -> Vec<Target> {
 #[query_params]
 struct Jump {
     q: Option<String>,
+    from: Option<String>,
 }
 
 /// The first result, or the project list when nothing matches.
 #[route(GET)]
 async fn jump(cx: &Cx) -> Result<SeeOther> {
     let user = require_user(cx).await?;
-    let query = query_params::<Jump>(cx)
-        .ok()
-        .and_then(|j| j.q.clone())
-        .unwrap_or_default();
+    let params = query_params::<Jump>(cx).ok();
+    let query = params.and_then(|j| j.q.as_deref()).unwrap_or_default();
+    let from = params.and_then(|j| j.from.as_deref()).unwrap_or_default();
     let projects = list_projects(user).await.web()?;
-    let target = results(&query, &projects)
+    let target = results(query, &projects)
         .into_iter()
         .next()
-        .map_or_else(|| "/projects".to_string(), |t| t.href());
+        .map_or_else(|| "/projects".to_string(), |t| t.href(from));
     Ok(see_other(target))
 }
 
@@ -165,7 +177,25 @@ mod tests {
             matches!(&found[0], Target::Project { .. }),
             "projects first"
         );
-        assert_eq!(found[1].href(), "/settings");
+        assert_eq!(found[1].href("/projects/api/traces"), "/settings");
         assert_eq!(results("", &projects).len(), 1);
+    }
+
+    #[test]
+    fn switching_projects_keeps_only_the_project_section() {
+        for section in ["traces", "agents", "settings"] {
+            assert_eq!(
+                project_href("web", &format!("/projects/api/{section}")),
+                format!("/projects/web/{section}")
+            );
+        }
+        for from in [
+            "/settings",
+            "/issues/1",
+            "/projects/api",
+            "/projects/api/other",
+        ] {
+            assert_eq!(project_href("web", from), "/projects/web");
+        }
     }
 }
