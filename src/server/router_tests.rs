@@ -945,7 +945,10 @@ async fn service_map_ranks_changes_and_filters_the_selected_edge(pool: PgPool) {
         assert_eq!(edges[0]["failed"], 1);
         assert_eq!(edges[0]["recent_p95_ns"], 1_500_000_000);
         assert_eq!(edges[0]["prior_p95_ns"], 100_000_000);
-        assert!(data["url"].as_str().unwrap().contains("pay+%26+risk"));
+        let url = data["url"].as_str().unwrap();
+        assert!(
+            url.contains("/projects/store/traces/services?org=1") && url.contains("pay+%26+risk")
+        );
         let i = usize::from(callee == "bank");
         assert_eq!(data["cards"][0]["edges"][i]["selected"], true);
         let counts = data["cards"][2]["bands"]
@@ -1713,8 +1716,40 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
     assert_eq!(get(&wrong_trace).send().await.unwrap().status(), 404);
     assert_eq!(get(&format!("{cell}0")).send().await.unwrap().status(), 400);
     service_traces(&pool).await;
-    let map_path =
-        "/projects/store/agents?org=1&report=service_map,run_latency,run_heatmap,run_waterfall";
+    // A link shared before the map moved into Traces keeps its selection.
+    let old = "/projects/store/agents?org=1&report=service_map,run_latency,run_heatmap,run_waterfall&caller=pay+%26+risk&callee=bank";
+    let moved = get(old).send().await.unwrap();
+    assert!(moved.status().is_redirection());
+    let map_path = "/projects/store/traces/services?org=1";
+    assert_eq!(
+        moved.headers()["location"],
+        format!("{map_path}&caller=pay+%26+risk&callee=bank")
+    );
+    assert_eq!(
+        get("/projects/store/traces/services?org=2")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    // Only a project whose traces name several services is offered the map.
+    for (slug, offered) in [("store", true), ("other-store", false)] {
+        let traces = get(&format!("/projects/{slug}/traces"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(
+            traces.contains(&format!("/projects/{slug}/traces/services?org=1")),
+            offered,
+            "{slug}"
+        );
+    }
     let map = get(map_path)
         .send()
         .await
@@ -1726,6 +1761,7 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
         .unwrap();
     assert!(map.contains(r#"data-genui="dependencies""#));
     assert!(map.contains("Highest 24h p95") && map.contains("pay &amp; risk"));
+    assert!(map.contains(r#"aria-label="Trace views""#) && !map.contains("Ask Thermite"));
     assert!(
         map.replace("&amp;", "&")
             .contains("caller=pay+%26+risk&callee=bank#connection")

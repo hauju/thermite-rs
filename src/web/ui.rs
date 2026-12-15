@@ -350,7 +350,9 @@ pub async fn app_shell(
                                         </button>
                                     </form>
                                 } else {
-                                    <div class="sidebar-label px-3 mb-2 text-sm text-muted truncate">
+                                    <div
+                                        class="sidebar-label px-3 mb-2 text-sm text-muted truncate"
+                                    >
                                         (user.org.label())
                                     </div>
                                 }
@@ -416,12 +418,14 @@ pub async fn app_shell(
                                         nav_item(
                                             href: format!("/projects/{slug}/traces"),
                                             label: "Traces",
-                                            data: lucide::GIT_BRANCH
+                                            data: lucide::GIT_BRANCH,
+                                            child: Some(format!("/projects/{slug}/traces/services"))
                                         )
                                         nav_item(
                                             href: format!("/projects/{slug}/agents"),
                                             label: "Agents",
-                                            data: lucide::BOT
+                                            data: lucide::BOT,
+                                            child: Some(format!("/projects/{slug}/reports"))
                                         )
                                         if user.org.manages() {
                                             nav_item(
@@ -631,10 +635,12 @@ async fn nav_item(
     data: IconData,
     #[default] issue_board: bool,
     #[default] unresolved: Option<i64>,
+    // A page reached from this one, with no entry of its own to light up.
+    #[default] child: Option<String>,
 ) -> Result<impl View> {
     let path = request::uri(cx).path();
     let on_issue = issue_board && path.starts_with("/issues/");
-    let active = path == href || on_issue;
+    let active = path == href || on_issue || child.as_deref() == Some(path);
     let href = if on_issue {
         format!("{href}{}", super::projects::project_slug::board_suffix(cx))
     } else {

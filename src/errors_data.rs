@@ -476,6 +476,13 @@ pub async fn recent_traces(
         .map_err(app_error)
 }
 
+/// Whether traces name more than one service, which is what makes a service map worth offering.
+pub async fn has_service_map(user: &LoggedInData, slug: &str) -> Result<bool, AppError> {
+    thermite_core::api::traces::services::several_services(&thermite().db, user.org.scope(), slug)
+        .await
+        .map_err(app_error)
+}
+
 pub async fn get_trace(
     user: &LoggedInData,
     slug: &str,

@@ -1,6 +1,8 @@
 //! Project trace explorer. The selected trace and failure filter are shareable URLs.
+pub mod services;
+
 use super::project_slug;
-use crate::errors_data::{get_trace, recent_traces, trace_endpoint};
+use crate::errors_data::{get_trace, has_service_map, recent_traces, trace_endpoint};
 use crate::models::errors::{ago, thousands};
 use crate::web::ctx::{WebResultExt, require_user};
 use crate::web::lucide;
@@ -24,8 +26,7 @@ struct Selection {
 async fn explorer(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let slug = project_slug(cx).to_string();
-    let board = format!("/projects/{slug}");
-    let base = format!("{board}/traces");
+    let base = format!("/projects/{slug}/traces");
     let query = query_params::<Selection>(cx)?;
     let failed = query.failed.unwrap_or(false);
     let id = query
@@ -50,17 +51,13 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
     } else {
         None
     };
+    let map = has_service_map(user, &slug).await.web()?;
     Ok(view! {
         app_shell(
             title: format!("{slug} traces"),
             project: Some(&slug),
             <div class="space-y-6">
-                <div>
-                    <a class="text-sm text-muted hover:text-primary" href=(&board)>
-                        (&slug)
-                    </a>
-                    <h1 class="text-2xl font-semibold">"Traces"</h1>
-                </div>
+                heading(slug: &slug, org: user.org.id, map: map)
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <div class="join">
                         <a
@@ -84,16 +81,6 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                             "Failed"
                         </a>
                     </div>
-                    <a
-                        class="btn btn-sm btn-outline"
-                        href=(crate::agent_report::path(
-                            &slug,
-                            user.org.id,
-                            crate::agent_report::SERVICE_PANELS,
-                        ))
-                    >
-                        "Service map"
-                    </a>
                     <form
                         method="get"
                         action=(&base)
@@ -180,6 +167,53 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                 }
             </div>
         )
+    })
+}
+
+/// The explorer's title and its two views. A project with a single service has nothing to map, so
+/// it gets no tab that would only ever open on an empty page.
+#[component]
+pub(super) async fn heading(
+    cx: &Cx,
+    slug: &str,
+    org: i64,
+    map: bool,
+    #[default] on_map: bool,
+) -> Result<impl View> {
+    let board = format!("/projects/{slug}");
+    let views = [
+        ("Traces", format!("{board}/traces"), !on_map),
+        (
+            "Service map",
+            crate::agent_report::path(slug, org, crate::agent_report::SERVICE_PANELS),
+            on_map,
+        ),
+    ];
+    Ok(view! {
+        <div class="space-y-3">
+            <div>
+                <a class="text-sm text-muted hover:text-primary" href=(&board)>
+                    (slug)
+                </a>
+                <h1 class="text-2xl font-semibold">"Traces"</h1>
+            </div>
+            if map {
+                <nav
+                    aria-label="Trace views"
+                    class="flex items-center gap-4 sm:gap-6 border-b border-base-300"
+                >
+                    for (label, href, current) in views {
+                        <a
+                            href=(href)
+                            class="py-2 text-sm font-medium border-b-2 border-transparent text-base-content/70 hover:text-base-content aria-[current=page]:border-primary aria-[current=page]:text-base-content focus-visible:-outline-offset-2"
+                            aria-current=(current.then_some("page"))
+                        >
+                            (label)
+                        </a>
+                    }
+                </nav>
+            }
+        </div>
     })
 }
 

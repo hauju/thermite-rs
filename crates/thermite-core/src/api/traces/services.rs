@@ -28,6 +28,22 @@ impl ServiceMap {
     }
 }
 
+/// Whether the retained spans name more than one service. Stops at the first difference; a
+/// single-service project reads its own spans once, as the trace list beside it already does.
+pub async fn several_services(db: &PgPool, org: OrgId, slug: &str) -> AppResult<bool> {
+    let project = org.project(db, slug).await?;
+    Ok(sqlx::query_scalar(
+        "with named as not materialized (
+            select service from trace_spans
+            where project_id=$1 and btrim(service) not in ('', 'unknown')
+        )
+        select exists(select 1 from named where service <> (select service from named limit 1))",
+    )
+    .bind(project)
+    .fetch_one(db)
+    .await?)
+}
+
 pub async fn service_map(
     db: &PgPool,
     org: OrgId,

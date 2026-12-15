@@ -61,6 +61,8 @@ pub fn project_href(slug: &str, from: &str) -> String {
         .and_then(|path| path.split_once('/'))
     {
         Some((_, section @ ("traces" | "agents" | "settings"))) => section,
+        // The other project may have a single service and so no map.
+        Some((_, "traces/services")) => "traces",
         _ => return format!("/projects/{slug}"),
     };
     format!("/projects/{slug}/{section}")
@@ -189,6 +191,10 @@ mod tests {
                 format!("/projects/web/{section}")
             );
         }
+        assert_eq!(
+            project_href("web", "/projects/api/traces/services"),
+            "/projects/web/traces"
+        );
         for from in [
             "/settings",
             "/issues/1",

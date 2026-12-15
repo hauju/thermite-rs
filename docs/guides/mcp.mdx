@@ -245,6 +245,7 @@ For “When were runs slow, and where did the slowest run spend its time?” try
 
 Ask “Which downstream service slowed down?” or open **Traces → Service map**.
 The map works with ordinary OTLP traces, including projects without agent metadata.
+The tab appears once traces name more than one service.
 
 ```json
 {"project":"store","panels":["service_map","run_latency","run_heatmap","run_waterfall"]}

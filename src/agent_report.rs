@@ -73,7 +73,12 @@ pub fn parse(input: &str) -> Result<Vec<Panel>, &'static str> {
     Ok(panels)
 }
 
+/// The service map is a view of the trace explorer; every other layout is an agent report.
+/// Both start their query with `org`, so callers append further filters with `&`.
 pub fn path(project: &str, org: i64, panels: &[Panel]) -> String {
+    if panels == SERVICE_PANELS {
+        return format!("/projects/{project}/traces/services?org={org}");
+    }
     let keys = panels.iter().map(|p| p.key()).collect::<Vec<_>>().join(",");
     format!("/projects/{project}/agents?org={org}&report={keys}")
 }
@@ -563,6 +568,10 @@ mod tests {
         assert_eq!(
             url,
             "/projects/crew/agents?org=2&report=model_cost,tool_latency"
+        );
+        assert_eq!(
+            path("crew", 2, SERVICE_PANELS),
+            "/projects/crew/traces/services?org=2"
         );
         for bad in [
             "",

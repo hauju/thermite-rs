@@ -1,7 +1,7 @@
 //! Project-wide agent usage from the same data as the MCP tools.
 use super::{
     project_slug,
-    traces::{cost, duration, tokens},
+    traces::{cost, duration, heading, tokens},
 };
 use crate::agent_report::{self as reports, Card, Panel};
 use crate::errors_data::agent_report;
@@ -12,7 +12,10 @@ use oxidt_genui::topcoat::{chart_card, view_card};
 use topcoat::{
     Result,
     context::Cx,
-    router::{error::bad_request, page, query_params},
+    router::{
+        error::{bad_request, redirect},
+        page, query_params, request,
+    },
     view::{Unescaped, View, view},
 };
 
@@ -37,7 +40,7 @@ struct Selection {
 async fn agents(cx: &Cx) -> Result<impl View> {
     let user = require_user(cx).await?;
     let query = query_params::<Selection>(cx)?;
-    let mut panels = if let Some(keys) = query.report.as_deref() {
+    let panels = if let Some(keys) = query.report.as_deref() {
         if query.org != Some(user.org.id) {
             return Err(bad_request(
                 "Switch to the report's organization before opening this link.",
@@ -48,6 +51,27 @@ async fn agents(cx: &Cx) -> Result<impl View> {
     } else {
         Vec::new()
     };
+    // The service map used to live here, and shared links still name it.
+    if panels == reports::SERVICE_PANELS {
+        let mut kept = url::form_urlencoded::Serializer::new(String::new());
+        kept.extend_pairs(
+            url::form_urlencoded::parse(request::uri(cx).query().unwrap_or_default().as_bytes())
+                .filter(|(key, _)| key != "report"),
+        );
+        let map = format!(
+            "/projects/{}/traces/services?{}",
+            project_slug(cx),
+            kept.finish()
+        );
+        return Err(redirect(map).into());
+    }
+    render(cx, panels, false).await
+}
+
+/// The panels of one report. `in_traces` frames them as the trace explorer's service map.
+pub(super) async fn render(cx: &Cx, mut panels: Vec<Panel>, in_traces: bool) -> Result<impl View> {
+    let user = require_user(cx).await?;
+    let query = query_params::<Selection>(cx)?;
     let slug = project_slug(cx).to_string();
     let cell = match (query.hour, query.band) {
         (Some(hour), Some(band)) => Some((hour, band)),
@@ -152,11 +176,20 @@ async fn agents(cx: &Cx) -> Result<impl View> {
             title: format!("{slug} {title}"),
             project: Some(&slug),
             <div class="space-y-6">
-                <div>
-                    <a class="text-sm text-muted hover:text-primary" href=(&board)>
-                        (&slug)
-                    </a>
-                    <h1 class="text-2xl font-semibold">(title)</h1>
+                <div class="space-y-3">
+                    if in_traces {
+                        heading(slug: &slug, org: user.org.id, map: true, on_map: true)
+                    } else {
+                        <div>
+                            <a
+                                class="text-sm text-muted hover:text-primary"
+                                href=(&board)
+                            >
+                                (&slug)
+                            </a>
+                            <h1 class="text-2xl font-semibold">(title)</h1>
+                        </div>
+                    }
                     <p class="text-sm text-muted">
                         (&period)
                         if services.is_some() {
@@ -166,45 +199,52 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                         }
                     </p>
                 </div>
-                <section class="space-y-3">
-                    <div class="flex items-center justify-between gap-2">
-                        <h2 class="font-semibold">"Ask Thermite"</h2>
-                        <a
-                            class="link text-sm ml-auto"
-                            href=(format!("{board}/reports?org={}", user.org.id))
-                        >
-                            "Saved reports"
-                        </a>
-                        if !panels.is_empty() {
-                            <a class="link text-sm" href=(format!("{board}/agents"))>
-                                "All analytics"
-                            </a>
-                        }
-                    </div>
-                    <div class="flex flex-wrap gap-2">
-                        for (question, selection) in questions {
+                if !in_traces {
+                    <section class="space-y-3">
+                        <div class="flex items-center justify-between gap-2">
+                            <h2 class="font-semibold">"Ask Thermite"</h2>
                             <a
-                                class=(if panels == selection {
-                                    "btn btn-sm btn-primary"
-                                } else {
-                                    "btn btn-sm btn-outline"
-                                })
-                                aria-current=((panels == selection).then_some("page"))
-                                href=(reports::path(&slug, user.org.id, selection))
+                                class="link text-sm ml-auto"
+                                href=(format!("{board}/reports?org={}", user.org.id))
                             >
-                                (question)
+                                "Saved reports"
                             </a>
-                        }
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2 text-sm text-muted">
-                        <span>
-                            "Ask your "
-                            <a class="link" href="/docs/guides/mcp">"MCP agent"</a>
-                            " a different question."
-                        </span>
-                        copy_button(value: &prompt, label: Some("Copy example prompt"))
-                    </div>
-                </section>
+                            if !panels.is_empty() {
+                                <a class="link text-sm" href=(format!("{board}/agents"))>
+                                    "All analytics"
+                                </a>
+                            }
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            for (question, selection) in questions {
+                                <a
+                                    class=(if panels == selection {
+                                        "btn btn-sm btn-primary"
+                                    } else {
+                                        "btn btn-sm btn-outline"
+                                    })
+                                    aria-current=((panels == selection).then_some("page"))
+                                    href=(reports::path(&slug, user.org.id, selection))
+                                >
+                                    (question)
+                                </a>
+                            }
+                        </div>
+                        <div
+                            class="flex flex-wrap items-center gap-2 text-sm text-muted"
+                        >
+                            <span>
+                                "Ask your "
+                                <a class="link" href="/docs/guides/mcp">"MCP agent"</a>
+                                " a different question."
+                            </span>
+                            copy_button(
+                                value: &prompt,
+                                label: Some("Copy example prompt")
+                            )
+                        </div>
+                    </section>
+                }
                 if stats.runs == 0 && services.is_none() {
                     <div class="rounded-box border border-base-300 p-6 space-y-2">
                         <h2 class="font-semibold">"No agent runs in this window"</h2>
