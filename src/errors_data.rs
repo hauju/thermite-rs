@@ -438,10 +438,22 @@ pub async fn trace_endpoint(user: &LoggedInData, slug: &str) -> Result<String, A
 pub async fn agent_report(
     user: &LoggedInData,
     slug: &str,
-) -> Result<thermite_core::api::agents::Report, AppError> {
-    thermite_core::api::agents::report(&thermite().db, user.org.scope(), slug)
-        .await
-        .map_err(app_error)
+    panels: &[crate::agent_report::Panel],
+    cell: Option<(i64, usize)>,
+    trace_id: Option<&str>,
+    pair: Option<(&str, &str)>,
+) -> Result<crate::agent_report::Dashboard, AppError> {
+    crate::agent_report::build(
+        &thermite().db,
+        user.org.scope(),
+        slug,
+        panels,
+        cell,
+        trace_id,
+        pair,
+    )
+    .await
+    .map_err(app_error)
 }
 
 pub async fn recent_traces(

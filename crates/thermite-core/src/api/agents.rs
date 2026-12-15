@@ -1,4 +1,6 @@
 //! Project-scoped agent activity over the last 24 hours of received spans.
+pub mod latency;
+
 use super::OrgId;
 use crate::AppResult;
 use serde::Serialize;

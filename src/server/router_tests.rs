@@ -774,6 +774,7 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         "compare_models",
         "list_slow_tools",
         "list_expensive_runs",
+        "build_agent_report",
         "pending_triage",
         "claim_triage",
         "ack_triage",
@@ -787,25 +788,138 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
     }
 }
 
+// No agent attributes. The service map must work for plain OTLP projects.
+async fn service_traces(pool: &PgPool) {
+    sqlx::raw_sql("
+        insert into projects(org_id,slug,name,public_key) values
+          (1,'store','Store','store-key'),(1,'other-store','Other','other-key');
+        insert into trace_spans(project_id,trace_id,span_id,parent_id,service,name,start_ns,end_ns,failed,received_at)
+        select p.id, repeat(x.tr,32), repeat(x.span,16), repeat(x.parent,16), x.service, x.name, 1, 1+x.ms::bigint*1000000,
+               x.failed, now()-x.age*interval '1 hour' from projects p cross join (values
+          ('1','a',null,'checkout','order',3000,false,0),
+          ('1','b','a','pay & risk','charge',1500,true,0),
+          ('1','c','a','pay & risk','retry',1100,false,0),
+          ('1','d','a','checkout','internal',80,false,0),
+          ('1','e','a','unknown','missing',80,false,0),
+          ('1','0','a','\u{a0}','blank',8000,false,0),
+          ('1','f','b','bank','authorize',600,false,0),
+          ('2','a',null,'checkout','earlier',2000,false,3),
+          ('2','b','a','pay & risk','baseline',100,false,3),
+          ('3','b','a','orphan','missing parent',8000,false,0),
+          ('4','a',null,'checkout','expired',20000,false,25),
+          ('4','b','a','pay & risk','expired',20000,false,25)
+        ) as x(tr,span,parent,service,name,ms,failed,age) where p.slug='store';
+        insert into trace_spans(project_id,trace_id,span_id,service,name,start_ns,end_ns,failed)
+        select id,repeat('3',32),repeat('a',16),'foreign','wrong project',1,2,false
+        from projects where slug='other-store';
+    ").execute(pool).await.unwrap();
+}
+
 #[sqlx::test]
-async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool) {
+async fn service_map_ranks_changes_and_filters_the_selected_edge(pool: PgPool) {
     use serde_json::json;
     let token = seed_key(&pool).await;
+    service_traces(&pool).await;
+    let base = serve(pool.clone()).await;
+    let session = mcp_handshake(&base, &token, "2025-06-18").await;
+    for (caller, callee) in [
+        ("checkout", "pay & risk"),
+        ("pay & risk", "bank"),
+        ("foreign", "orphan"),
+    ] {
+        let (_,_,response)=mcp_call(&base,&token,Some(&session),json!({
+            "jsonrpc":"2.0","id":6,"method":"tools/call",
+            "params":{"name":"build_agent_report","arguments":{"project":"store","caller":caller,"callee":callee,
+            "panels":["service_map","run_latency","run_heatmap","run_waterfall"]}}
+        })).await;
+        let result = &response.unwrap()["result"];
+        if caller == "foreign" {
+            assert_eq!(result["isError"], true, "{result}");
+            continue;
+        }
+        let data = &result["structuredContent"];
+        assert_eq!(data["stats"]["runs"], 0, "{result}");
+        let edges = data["services"]["edges"].as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        assert_eq!(edges[0]["callee"], "pay & risk");
+        assert_eq!(edges[0]["spans"], 3);
+        assert_eq!(edges[0]["failed"], 1);
+        assert_eq!(edges[0]["recent_p95_ns"], 1_500_000_000);
+        assert_eq!(edges[0]["prior_p95_ns"], 100_000_000);
+        assert!(data["url"].as_str().unwrap().contains("pay+%26+risk"));
+        let i = usize::from(callee == "bank");
+        assert_eq!(data["cards"][0]["edges"][i]["selected"], true);
+        let counts = data["cards"][2]["bands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|b| b["counts"].as_array().unwrap())
+            .map(|n| n.as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(counts, if i == 0 { 3 } else { 1 });
+        assert_eq!(data["trace_id"], "1".repeat(32));
+    }
+    // A repeatable 300ms increase outranks the larger, sparse payment sample.
+    sqlx::raw_sql("
+        insert into trace_spans(project_id,trace_id,span_id,parent_id,service,name,start_ns,end_ns,failed,received_at)
+        select p.id,md5(i::text),repeat(x.id,16),repeat(x.parent,16),x.service,'test',1,
+            1+1000000::bigint*(case when i=1 then 5000 when i<=20 then 400 else 100 end),
+            false,now()-case when i<=20 then interval '0' else interval '3 hours' end
+        from projects p cross join generate_series(1,40) i cross join
+          (values ('a',null,'checkout'),('b','a','inventory')) x(id,parent,service)
+        where p.slug='store'").execute(&pool).await.unwrap();
+    let map = thermite_core::api::traces::services::service_map(
+        &pool,
+        thermite_core::api::OrgId(1),
+        "store",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(map.edges[0].callee, "inventory");
+    assert_eq!(map.edges[0].rise_ns, Some(300_000_000));
+    assert_eq!(map.edges[1].rise_ns, None);
+}
+
+#[sqlx::test]
+async fn service_link_survives_a_change_in_rank(pool: PgPool) {
+    use thermite_core::api::{OrgId, traces::services::service_map};
+    seed_key(&pool).await;
+    service_traces(&pool).await;
+    let pair = Some(("pay & risk", "bank"));
+    let before = service_map(&pool, OrgId(1), "store", pair).await.unwrap();
+    assert_eq!(before.focus().unwrap().callee, "bank");
+
+    sqlx::query("
+        insert into trace_spans(project_id,trace_id,span_id,parent_id,service,name,start_ns,end_ns,failed)
+        select id,repeat('1',32),lpad(to_hex(i),16,'0'),repeat('a',16),'peer-'||i,'test',1,1000000001,false
+        from projects cross join generate_series(1,11) i where slug='store'")
+        .execute(&pool).await.unwrap();
+    let top = service_map(&pool, OrgId(1), "store", None).await.unwrap();
+    assert!(top.more && top.edges.iter().all(|e| e.callee != "bank"));
+    let pinned = service_map(&pool, OrgId(1), "store", pair).await.unwrap();
+    assert!(pinned.more);
+    assert_eq!(pinned.edges.len(), 12);
+    assert_eq!(pinned.edges[0].callee, "pay & risk");
+    assert_eq!(pinned.focus().unwrap().callee, "bank");
+}
+
+async fn ingest_crew_trace(pool: &PgPool, base: &str) -> (String, String) {
+    use serde_json::json;
     let key = "a".repeat(32);
     let id: i64 = sqlx::query_scalar(
         "insert into projects (org_id, slug,name,public_key) values (1, 'crew','Crew',$1) returning id",
     )
     .bind(&key)
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await
     .unwrap();
     sqlx::query("insert into project_keys (project_id, public_key) values ($1,$2)")
         .bind(id)
         .bind(&key)
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
-    let base = serve(pool).await;
     let trace = "1".repeat(32);
     let res = client()
         .post(format!("{base}/api/{id}/otlp/v1/traces"))
@@ -824,6 +938,15 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
         .await
         .unwrap();
     assert_eq!(res.status(), 200);
+    (key, trace)
+}
+
+#[sqlx::test]
+async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool) {
+    use serde_json::json;
+    let token = seed_key(&pool).await;
+    let base = serve(pool.clone()).await;
+    let (key, trace) = ingest_crew_trace(&pool, &base).await;
     let url = format!("{base}/api/v1/projects/crew/traces/{trace}");
     assert_eq!(
         client()
@@ -887,6 +1010,107 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
             "{name}"
         );
     }
+    for (args, valid) in [
+        (
+            json!({"project":"crew", "panels":["expensive_runs","model_failures","tool_latency"]}),
+            true,
+        ),
+        (
+            json!({"project":"crew", "panels":["tool_latency","tool_latency"]}),
+            false,
+        ),
+        (
+            json!({"project":"crew", "organization":"other", "panels":["model_cost"]}),
+            false,
+        ),
+    ] {
+        let (_, _, response) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            json!({
+                "jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"build_agent_report","arguments":args}
+            }),
+        )
+        .await;
+        let result = &response.unwrap()["result"];
+        if !valid {
+            assert_eq!(result["isError"], true, "{result}");
+            continue;
+        }
+        let data = &result["structuredContent"];
+        assert_eq!(
+            data["url"],
+            "http://localhost:8099/projects/crew/agents?org=1&report=expensive_runs,model_failures,tool_latency",
+            "{result}"
+        );
+        assert_eq!(data["stats"]["runs"], 1);
+        assert_eq!(data["cards"][0]["kind"], "bar");
+        assert_eq!(data["cards"][0]["rows"][0][1], "0.25");
+        assert_eq!(
+            data["cards"][1]["rows"][0],
+            json!(["model-a", "1", "1", "100.0%"])
+        );
+        assert_eq!(data["cards"][2]["rows"][0][0], "lookup");
+    }
+    let (_, _, mixed) = mcp_call(
+        &base,
+        &token,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":6,"method":"tools/call",
+            "params":{"name":"build_agent_report","arguments":{"project":"crew",
+            "panels":["service_map","model_cost"]}}}),
+    )
+    .await;
+    let cards = &mixed.unwrap()["result"]["structuredContent"]["cards"];
+    assert_eq!(cards[0], json!(null));
+    assert_eq!(cards[1]["rows"][0][1], "0.25");
+    let (_, _, response) = mcp_call(
+        &base,
+        &token,
+        Some(&session),
+        json!({
+            "jsonrpc":"2.0","id":5,"method":"tools/call",
+            "params":{"name":"build_agent_report","arguments":{"project":"crew", "trace_id":trace,
+            "panels":["run_latency","run_heatmap","run_waterfall"]}}
+        }),
+    )
+    .await;
+    let result = &response.unwrap()["result"];
+    let data = &result["structuredContent"];
+    assert_eq!(data["trace_id"], trace, "{result}");
+    assert!(
+        data["url"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("&trace={trace}"))
+    );
+    let cards = &data["cards"];
+    assert_eq!(cards[0]["kind"], "lines");
+    for series in cards[0]["series"].as_array().unwrap() {
+        let values = series["values"].as_array().unwrap();
+        assert_eq!(values.len(), 25);
+        assert_eq!(
+            values.iter().filter_map(|v| v.as_f64()).collect::<Vec<_>>(),
+            [0.00005]
+        );
+    }
+    assert_eq!(
+        cards[1]["bands"][5]["counts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_u64().unwrap())
+            .sum::<u64>(),
+        1
+    );
+    assert_eq!(cards[2]["duration_ns"], 50);
+    let spans = &cards[2]["intervals"];
+    assert_eq!(spans[0]["failed"], true);
+    assert_eq!(spans[1]["depth"], 1);
+    assert_eq!(spans[1]["start_ns"], 10);
+    assert_eq!(spans[1]["end_ns"], 49);
     let analytics = format!("{base}/api/v1/projects/crew/agents");
     assert_eq!(
         client()
@@ -1154,6 +1378,7 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
         "/settings",
         "/projects",
         "/projects/api/traces?trace=abc&failed=true",
+        "/projects/crew/agents?org=1&report=model_cost,tool_latency",
     ] {
         let response = http.get(format!("{base}{path}")).send().await.unwrap();
         assert!(response.status().is_redirection(), "{path}");
@@ -1264,6 +1489,190 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
     let signed_in = get("/login?redirect_url=/settings").send().await.unwrap();
     assert_eq!(signed_in.headers()["location"], "/settings");
 
+    let (_, trace) = ingest_crew_trace(&pool, &base).await;
+    let path =
+        "/projects/crew/agents?org=1&report=tool_latency,model_failures,model_cost,expensive_runs";
+    // The signed-in admin starts in a personal org and also owns org 1.
+    assert_eq!(get(path).send().await.unwrap().status(), 400);
+    let switch = http
+        .post(format!("{base}/dashboard/switch"))
+        .header("cookie", &cookie)
+        .header("origin", &base)
+        .form(&[("org", 1)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(switch.status(), 303);
+    let report = get(path)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(report.contains(r#"data-genui="bar""#));
+    assert!(report.contains(r#"data-genui="table""#));
+    assert!(report.contains("model-a") && report.contains("lookup"));
+    assert!(report.contains(&format!("/projects/crew/traces?trace={trace}")));
+    assert!(!report.contains("Run duration · p95"));
+    let mixed =
+        get("/projects/crew/agents?org=1&report=service_map,model_cost,run_heatmap,run_waterfall")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+    assert!(mixed.contains("No cross-service spans"));
+    assert!(mixed.contains("model-a") && mixed.contains("Reported model cost"));
+    assert!(!mixed.contains("No chart data") && !mixed.contains("Inspect a run"));
+    for params in ["report=model_cost", "org=1&report=unknown"] {
+        let response = get(&format!("/projects/crew/agents?{params}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+    }
+    // Another run in the same hour, exactly on the one-second boundary.
+    sqlx::query("insert into trace_spans(project_id,trace_id,span_id,service,name,start_ns,end_ns,failed,tool)
+        select id,repeat('a',32),repeat('b',16),'worker','slow task',0,1000000000,false,'search'
+        from projects where org_id=1 and slug='crew'").execute(&pool).await.unwrap();
+    let latency_path = "/projects/crew/agents?org=1&report=run_latency,run_heatmap,run_waterfall";
+    let charts = get(latency_path)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for marker in [
+        r#"data-genui="lines""#,
+        r#"data-genui="heatmap""#,
+        r#"data-genui="waterfall""#,
+        "Span waterfall · slow task",
+    ] {
+        assert!(charts.contains(marker), "{marker}");
+    }
+    let hour:i64=sqlx::query_scalar("select floor(extract(epoch from last_seen)/3600)::bigint from trace_summaries where trace_id=$1")
+        .bind(&trace).fetch_one(&pool).await.unwrap();
+    let cell = format!("{latency_path}&hour={hour}&band=5");
+    assert!(
+        charts
+            .replace("&amp;", "&")
+            .contains(&format!("{cell}#runs"))
+    );
+    let selected = get(&cell)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(selected.contains("Span waterfall · oxidt.ci.attempt"));
+    assert!(!selected.contains("slow task"));
+    let custom =
+        "/projects/crew/agents?org=1&report=model_cost,run_heatmap,model_failures,tool_latency";
+    let detail = get(&format!("{custom}&hour={hour}&band=5"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(detail.contains("Span waterfall · oxidt.ci.attempt"));
+    assert!(detail.contains("Reported model cost") && detail.contains("lookup"));
+    assert!(
+        detail
+            .replace("&amp;", "&")
+            .contains(&format!("{custom}&hour={hour}&band=5&trace={trace}#runs"))
+    );
+    let wrong_trace = format!("{cell}&trace={}", "a".repeat(32));
+    assert_eq!(get(&wrong_trace).send().await.unwrap().status(), 404);
+    assert_eq!(get(&format!("{cell}0")).send().await.unwrap().status(), 400);
+    service_traces(&pool).await;
+    let map_path =
+        "/projects/store/agents?org=1&report=service_map,run_latency,run_heatmap,run_waterfall";
+    let map = get(map_path)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(map.contains(r#"data-genui="dependencies""#));
+    assert!(map.contains("Highest 24h p95") && map.contains("pay &amp; risk"));
+    assert!(
+        map.replace("&amp;", "&")
+            .contains("caller=pay+%26+risk&callee=bank#connection")
+    );
+    let custom =
+        "/projects/store/agents?org=1&report=service_map,model_cost,run_heatmap,run_waterfall";
+    let mixed = get(custom)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+        .replace("&amp;", "&");
+    assert!(mixed.contains(&format!(
+        "{custom}&caller=pay+%26+risk&callee=bank#connection"
+    )));
+    assert!(mixed.contains(&format!(
+        "{custom}&caller=checkout&callee=pay+%26+risk&hour="
+    )));
+    let edge = format!("{map_path}&caller=checkout&callee=pay+%26+risk");
+    let hour:i64=sqlx::query_scalar("select floor(extract(epoch from received_at)/3600)::bigint from trace_spans where service='pay & risk' and name='charge'")
+        .fetch_one(&pool).await.unwrap();
+    let clicked = get(&format!("{edge}&hour={hour}&band=2"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(clicked.contains("Span waterfall · order"));
+    assert_eq!(
+        clicked
+            .matches(&format!("&amp;trace={}#runs", "1".repeat(32)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        get(&format!(
+            "{edge}&hour={hour}&band=2&trace={}",
+            "2".repeat(32)
+        ))
+        .send()
+        .await
+        .unwrap()
+        .status(),
+        404
+    );
+    assert_eq!(
+        get(&format!("{map_path}&caller=checkout"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
     org_tests::page_rest_and_mcp_cannot_read_or_change_a_foreign_project(pool, base).await;
 }
 

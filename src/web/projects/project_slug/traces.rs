@@ -5,7 +5,7 @@ use crate::models::errors::{ago, thousands};
 use crate::web::ctx::{WebResultExt, require_user};
 use crate::web::lucide;
 use crate::web::ui::app_shell;
-use thermite_core::api::traces::{Span, Summary, Trace};
+use thermite_core::api::traces::{Span, Summary, Trace, tree};
 use topcoat::{
     Result,
     context::Cx,
@@ -84,6 +84,16 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                             "Failed"
                         </a>
                     </div>
+                    <a
+                        class="btn btn-sm btn-outline"
+                        href=(crate::agent_report::path(
+                            &slug,
+                            user.org.id,
+                            crate::agent_report::SERVICE_PANELS,
+                        ))
+                    >
+                        "Service map"
+                    </a>
                     <form
                         method="get"
                         action=(&base)
@@ -289,44 +299,6 @@ fn bar(row: &Summary, start: i64, end: i64) -> String {
     let left = ((start - row.start_ns) as f64 * scale).clamp(0.0, 99.4);
     let width = ((end - start) as f64 * scale).max(0.6).min(100.0 - left);
     format!("left:{left:.4}%;width:{width:.4}%")
-}
-
-// Walk parents before their children, retaining start order between siblings.
-// Missing parents become roots. A disconnected cycle is visited once, without recursion.
-fn tree(spans: &[Span]) -> Vec<(&Span, usize, Option<&Span>)> {
-    use std::collections::{HashMap, HashSet};
-    let by_id: HashMap<_, _> = spans.iter().map(|s| (s.span_id.as_str(), s)).collect();
-    let mut children = HashMap::<&str, Vec<&Span>>::new();
-    let mut roots = Vec::new();
-    for span in spans {
-        match span.parent_id.as_deref() {
-            Some(id) if by_id.contains_key(id) => children.entry(id).or_default().push(span),
-            _ => roots.push(span),
-        }
-    }
-    let mut rows = Vec::with_capacity(spans.len());
-    let mut seen = HashSet::new();
-    for root in roots.into_iter().chain(spans) {
-        if seen.contains(root.span_id.as_str()) {
-            continue;
-        }
-        let mut stack = vec![(root, 0, None)];
-        while let Some((span, depth, parent)) = stack.pop() {
-            if !seen.insert(span.span_id.as_str()) {
-                continue;
-            }
-            rows.push((span, depth, parent));
-            if let Some(group) = children.get(span.span_id.as_str()) {
-                stack.extend(
-                    group
-                        .iter()
-                        .rev()
-                        .map(|child| (*child, depth + 1, Some(span))),
-                );
-            }
-        }
-    }
-    rows
 }
 
 fn handoff(parent: &Span, child: &Span) -> Option<String> {

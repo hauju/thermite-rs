@@ -185,6 +185,7 @@ from someone who knows the system is worth more than another pass over the stack
 | `compare_models` | Up to 20 models by call volume, grouped by provider, with latency, failures, tokens and cost |
 | `list_slow_tools` | Up to 20 tools by p95 duration, with the slowest trace ID for each |
 | `list_expensive_runs` | Up to 10 traces by reported USD cost, excluding unknown costs |
+| `build_agent_report` | Compose a live 24-hour report with a dashboard link and the data for each panel |
 | `list_failed_traces` | Returns a `traces` array with up to 50 recent traces containing failed spans in `project` |
 | `get_trace` | Timeline, usage and related issue IDs for `project` and `trace_id` |
 | `list_monitors` | Cron monitors and their current status — see [Cron monitoring](/docs/guides/cron) |
@@ -195,9 +196,71 @@ from someone who knows the system is worth more than another pass over the stack
 | `fix_record` | How proposed fixes fared in production, per agent |
 | `set_issue_status` | Resolve, ignore or reopen |
 
+## Ask Thermite
+
+Ask your connected agent “Which tools were slow and which runs cost the most in crew?
+Show me the report.” The agent can call `build_agent_report` with these arguments:
+
+```json
+{"organization":"instance","project":"crew","panels":["tool_latency","expensive_runs"]}
+```
+
+For “When were runs slow, and where did the slowest run spend its time?” try:
+
+```json
+{"project":"crew","panels":["run_latency","run_heatmap","run_waterfall"]}
+```
+
+- `run_latency` shows hourly p50, p95 and p99 run durations in milliseconds.
+  Empty hours are gaps. Each run counts once in the UTC hour of the last received
+  span. The rolling 24-hour window includes partial hours at both ends.
+- `run_heatmap` groups the same runs by duration. Each range includes its lower
+  bound. Select a populated cell to inspect up to ten of its slowest runs.
+- `run_waterfall` opens the slowest matching trace by default. Pass an optional
+  `trace_id` alongside `panels` to inspect a specific agent run from this window.
+  Expand a span for its service, ID and timing. The waterfall uses the full
+  retained trace, so it can include spans older than the report window.
+
+### Service dependencies
+
+Ask “Which downstream service slowed down?” or open **Traces → Service map**.
+The map works with ordinary OTLP traces, including projects without agent metadata.
+
+```json
+{"project":"store","panels":["service_map","run_latency","run_heatmap","run_waterfall"]}
+```
+
+A connection requires a direct parent and child in the same project and trace,
+both received in the last 24 hours, with distinct known service names.
+Each child contributes its own duration and failure status. Retries count separately.
+The map cannot infer missing peers or prove the cause of an overall slowdown.
+
+Thermite shows up to 12 connections, ranked by absolute p95 increase in the last
+hour versus the preceding 23 hours, then by 24-hour p95. The first connection
+is selected by default. Comparisons require 20 spans in each period because
+the nearest-rank p95 is the maximum for smaller samples. If no qualifying
+connection slowed down, the map highlights the highest 24-hour p95.
+
+Select a connection or pass both `caller` and `callee` to focus on a displayed
+pair. A linked pair stays visible if it drops below the top 12 while its spans are still in the window. With `service_map`, the latency chart and heatmap measure the selected
+downstream spans. Selecting a time and duration range opens the full trace of
+the slowest matching span. The trace picker lists each matching trace once.
+Agent usage and cost panels remain project-wide.
+
+### Panel selection
+
+Choose one to four distinct panels in display order. You can also use
+`model_latency`, `model_failures` (ranked by failure rate) and `model_cost`.
+Model panels cover the 20 most called models. Unknown costs are omitted.
+
+Open the returned URL while signed in to the same organization. Thermite reads
+the last 24 hours again on each visit. Expand a tool or run report to open its
+source traces. The URL contains the selection and may include a trace ID. It omits question text and span contents.
+You can also try preset questions on **Agent analytics** without an MCP client.
+
 ## REST, for everything else
 
-The same operations are served under `/api/v1` with the same `Authorization` header — for example
+The underlying analytics and other operations are served under `/api/v1` with the same `Authorization` header — for example
 `GET /api/v1/projects`, `/api/v1/projects/{slug}/issues` and `/api/v1/triage/pending`. Useful for
 scripts and CI, where an MCP client would be the heavier dependency.
 

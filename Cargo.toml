@@ -31,6 +31,8 @@ chrono = { version = "0.4", features = ["serde"] }
 # Framework: every page is rendered on the server by Topcoat; there is no browser build.
 topcoat = { version = "=0.12.1", features = ["tower", "icon-iconify"] }
 
+oxidt-genui = { git = "https://github.com/oxidt/genui.git", rev = "4bf24fb23581734a56d29d6793d6579ee3ad1169", features = ["topcoat"] }
+
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true }
