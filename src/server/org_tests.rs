@@ -450,6 +450,10 @@ pub(super) async fn page_rest_and_mcp_cannot_read_or_change_a_foreign_project(
         ("get_trace", json!({"project":"private","trace_id":trace})),
         ("list_failed_traces", json!({"project":"private"})),
         ("get_agent_stats", json!({"project":"private"})),
+        (
+            "deployment_impact",
+            json!({"project":"private","release":"sha","live_at":"2026-01-01T00:00:00Z"}),
+        ),
         ("compare_models", json!({"project":"private"})),
         ("list_expensive_runs", json!({"project":"private"})),
         ("list_slow_tools", json!({"project":"private"})),

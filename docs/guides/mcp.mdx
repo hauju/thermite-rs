@@ -199,6 +199,7 @@ from someone who knows the system is worth more than another pass over the stack
 | `get_event` | One event by the id the SDK assigned it — the id that appears in your logs |
 | `project_stats` | Error rate over time, unresolved, new and regressed counts |
 | `release_health` | Sessions and crash-free rate per release |
+| `deployment_impact` | Equal periods before and after a production rollout, up to one hour each. Pass `project`, the SDK `release` tag and the RFC 3339 `live_at` from Oxidt CI's `list_deployments`. Only `release_errors` and `release_regressions` filter by release. Errors use receipt time, new issues and regressions use notification time, and p95 uses trace start time with at least 20 traces per period and both periods within 24 hours. |
 | `get_agent_stats` | Runs, failed spans by run, p95 duration, reported tokens and cost in the last 24 hours |
 | `compare_models` | Up to 20 models by call volume, grouped by provider, with latency, failures, tokens and cost |
 | `list_slow_tools` | Up to 20 tools by p95 duration, with the slowest trace ID for each |
