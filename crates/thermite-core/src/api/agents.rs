@@ -1,10 +1,56 @@
-//! Project-scoped agent activity over the last 24 hours of received spans.
+//! Project-scoped agent activity. Live dashboards default to the last 24 hours.
 pub mod latency;
 
 use super::OrgId;
 use crate::AppResult;
+use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{
+    PgPool, Postgres,
+    postgres::{PgArguments, PgRow},
+    query::QueryAs,
+};
+
+/// Filter whole traces so a model/tool match keeps its sibling spans and run totals.
+pub struct Scope {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub service: Option<String>,
+    pub model: Option<String>,
+    pub tool: Option<String>,
+    pub failed_only: bool,
+}
+
+impl Default for Scope {
+    fn default() -> Self {
+        let end = Utc::now();
+        Self {
+            start: end - chrono::Duration::hours(24),
+            end,
+            service: None,
+            model: None,
+            tool: None,
+            failed_only: false,
+        }
+    }
+}
+
+impl Scope {
+    pub(super) fn query<T: for<'r> sqlx::FromRow<'r, PgRow>>(
+        &self,
+        project: i64,
+        sql: &'static str,
+    ) -> QueryAs<'_, Postgres, T, PgArguments> {
+        sqlx::query_as(sql)
+            .bind(project)
+            .bind(self.start)
+            .bind(self.end)
+            .bind(self.service.as_deref())
+            .bind(self.model.as_deref())
+            .bind(self.tool.as_deref())
+            .bind(self.failed_only)
+    }
+}
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct Stats {
@@ -66,60 +112,94 @@ pub async fn dashboard(
 }
 
 pub async fn report(db: &PgPool, org: OrgId, slug: &str) -> AppResult<Report> {
-    let id = org.project(db, slug).await?;
+    scoped_report(db, org.project(db, slug).await?, &Scope::default()).await
+}
+
+pub async fn scoped_report(db: &PgPool, id: i64, scope: &Scope) -> AppResult<Report> {
     Ok(Report {
-        stats: stats(db, id).await?,
-        models: models(db, id).await?,
-        tools: tools(db, id).await?,
-        expensive_runs: expensive(db, id).await?,
+        stats: scope.stats(db, id).await?,
+        models: scope.models(db, id).await?,
+        tools: scope.tools(db, id).await?,
+        expensive_runs: scope.expensive(db, id).await?,
     })
 }
 
-pub async fn stats(db: &PgPool, id: i64) -> AppResult<Stats> {
-    Ok(sqlx::query_as(
+impl Scope {
+    async fn stats(&self, db: &PgPool, id: i64) -> AppResult<Stats> {
+        let sql = concat!(
+        include_str!("agents/spans.sql"),
+        include_str!("agents/runs.sql"),
         "select count(*) as runs, count(*) filter (where failed) as runs_with_failed_spans,
                 percentile_disc(0.95) within group (order by duration_ns) as p95_ns,
                 sum(input_tokens)::bigint as input_tokens, sum(output_tokens)::bigint as output_tokens,
                 sum(cached_input_tokens)::bigint as cached_input_tokens,
                 sum(cost_usd) as cost_usd, count(cost_usd) as runs_with_cost
-           from agent_runs_24h where project_id=$1",
-    ).bind(id).fetch_one(db).await?)
-}
+           from runs",
+    );
+        Ok(self.query(id, sql).fetch_one(db).await?)
+    }
 
-pub async fn models(db: &PgPool, id: i64) -> AppResult<Vec<Model>> {
-    Ok(sqlx::query_as(
+    async fn models(&self, db: &PgPool, id: i64) -> AppResult<Vec<Model>> {
+        let sql = concat!(
+        include_str!("agents/spans.sql"),
         "select provider, model, count(*) as calls, count(*) filter (where failed) as failed,
                 percentile_disc(0.95) within group (order by end_ns-start_ns) as p95_ns,
                 sum(input_tokens)::bigint as input_tokens, sum(output_tokens)::bigint as output_tokens,
                 sum(cached_input_tokens)::bigint as cached_input_tokens, sum(cost_usd) as cost_usd
-           from trace_spans
-          where project_id=$1 and received_at >= now()-interval '24 hours'
-            and model is not null and tool is null
+           from scoped
+          where model is not null and tool is null
             and operation is distinct from 'invoke_agent' and operation is distinct from 'execute_tool'
           group by provider, model order by calls desc, provider, model limit 20",
-    ).bind(id).fetch_all(db).await?)
+    );
+        Ok(self.query(id, sql).fetch_all(db).await?)
+    }
+
+    async fn tools(&self, db: &PgPool, id: i64) -> AppResult<Vec<Tool>> {
+        Ok(self
+            .query(
+                id,
+                concat!(
+                    include_str!("agents/spans.sql"),
+                    "select tool, count(*) as calls, count(*) filter (where failed) as failed,
+                percentile_disc(0.95) within group (order by end_ns-start_ns) as p95_ns,
+                (array_agg(trace_id order by end_ns-start_ns desc,trace_id))[1] as slowest_trace_id
+           from scoped
+          where tool is not null
+          group by tool order by p95_ns desc, tool limit 20",
+                ),
+            )
+            .fetch_all(db)
+            .await?)
+    }
+
+    async fn expensive(&self, db: &PgPool, id: i64) -> AppResult<Vec<Run>> {
+        Ok(self
+            .query(
+                id,
+                concat!(
+                    include_str!("agents/spans.sql"),
+                    include_str!("agents/runs.sql"),
+                    "select trace_id,name,duration_ns,failed,cost_usd from runs
+          where cost_usd is not null order by cost_usd desc,trace_id limit 10",
+                ),
+            )
+            .fetch_all(db)
+            .await?)
+    }
+}
+
+pub async fn stats(db: &PgPool, id: i64) -> AppResult<Stats> {
+    Scope::default().stats(db, id).await
+}
+
+pub async fn models(db: &PgPool, id: i64) -> AppResult<Vec<Model>> {
+    Scope::default().models(db, id).await
 }
 
 pub async fn tools(db: &PgPool, id: i64) -> AppResult<Vec<Tool>> {
-    Ok(sqlx::query_as(
-        "select tool, count(*) as calls, count(*) filter (where failed) as failed,
-                percentile_disc(0.95) within group (order by end_ns-start_ns) as p95_ns,
-                (array_agg(trace_id order by end_ns-start_ns desc,trace_id))[1] as slowest_trace_id
-           from trace_spans
-          where project_id=$1 and received_at >= now()-interval '24 hours' and tool is not null
-          group by tool order by p95_ns desc, tool limit 20",
-    )
-    .bind(id)
-    .fetch_all(db)
-    .await?)
+    Scope::default().tools(db, id).await
 }
 
 pub async fn expensive(db: &PgPool, id: i64) -> AppResult<Vec<Run>> {
-    Ok(sqlx::query_as(
-        "select trace_id,name,duration_ns,failed,cost_usd from agent_runs_24h
-          where project_id=$1 and cost_usd is not null order by cost_usd desc,trace_id limit 10",
-    )
-    .bind(id)
-    .fetch_all(db)
-    .await?)
+    Scope::default().expensive(db, id).await
 }

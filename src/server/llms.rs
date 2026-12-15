@@ -35,9 +35,9 @@ With one organization, use bare project slugs as usual. With several, use `org/s
 Without a project or organization, `list_projects`, `pending_triage` and `fix_record` return
 results keyed by organization. Ambiguous calls fail with the available choices.
 
-Tools: whoami, list_projects, create_project, setup_project, verify_setup, list_issues, get_issue, get_event, project_stats,
+Tools: get_thermite_skill, whoami, list_projects, create_project, setup_project, verify_setup, list_issues, get_issue, get_event, project_stats,
 release_health, list_monitors, get_trace, list_failed_traces, get_agent_stats, compare_models,
-list_slow_tools, list_expensive_runs, build_agent_report, pending_triage, claim_triage, ack_triage, post_analysis,
+list_slow_tools, list_expensive_runs, build_agent_report, save_agent_report, pending_triage, claim_triage, ack_triage, post_analysis,
 fix_record, set_issue_status.
 
 The triage loop: claim_triage (leases work so parallel agents never collide) -> get_issue (one
@@ -81,7 +81,7 @@ pub fn llms_router(origin: &str) -> Router {
 fn llms_txt(origin: &str) -> String {
     let origin = origin.trim_end_matches('/');
     let mut out = format!(
-        "{LLMS_TXT}\n## Documentation\n\nEvery page as Markdown, or all of it at once: \
+        "{LLMS_TXT}\n## Agent skill\n\nRead skill://thermite/SKILL.md via MCP or download {origin}/.well-known/agent-skills/thermite/SKILL.md\n\n## Documentation\n\nEvery page as Markdown, or all of it at once: \
          {origin}/llms-full.txt\n\n"
     );
     for path in DOCS.nav.groups.iter().flat_map(|group| &group.pages) {

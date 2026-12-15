@@ -22,6 +22,7 @@ pub mod rate_limit;
 pub mod router;
 pub mod security;
 pub mod seo;
+pub mod skill;
 pub mod state;
 pub mod thermite;
 pub mod user;

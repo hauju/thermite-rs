@@ -1,5 +1,5 @@
 //! One sample per agent run or per downstream span on a selected service connection.
-use super::{AppResult, OrgId, PgPool};
+use super::{AppResult, PgPool, Scope};
 use crate::AppError;
 
 /// Inclusive lower edges, in descending display order.
@@ -29,56 +29,52 @@ pub struct Sample {
 
 pub struct Latency {
     pub first_hour: i64,
-    // A rolling day straddles 25 UTC hour bins. Both end bins can be partial.
-    pub hours: [Hour; 25],
+    pub hours: Vec<Hour>,
     pub slowest: Vec<Sample>,
     pub selected: Option<String>,
 }
 
 pub async fn latency(
     db: &PgPool,
-    org: OrgId,
-    slug: &str,
+    project: i64,
+    scope: &Scope,
     cell: Option<(i64, usize)>,
     trace: Option<&str>,
     edge: Option<&crate::api::traces::services::Edge>,
 ) -> AppResult<Latency> {
-    let project = org.project(db, slug).await?;
-    let now: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("select now()").fetch_one(db).await?;
-    let first_hour = now.timestamp().div_euclid(3600) - 24;
+    let first_hour = scope.start.timestamp().div_euclid(3600);
+    let last_hour = (scope.end.timestamp_micros() - 1).div_euclid(3_600_000_000);
     if cell.is_some_and(|(hour, band)| {
-        !(first_hour..=first_hour + 24).contains(&hour) || band >= BANDS_MS.len()
+        !(first_hour..=last_hour).contains(&hour) || band >= BANDS_MS.len()
     }) {
         return Err(AppError::BadRequest(
-            "Choose a cell in the last 24 hours.".into(),
+            "Choose a cell in the report window.".into(),
         ));
     }
     let samples: Vec<Sample> = if let Some(edge) = edge {
         let sql = concat!(
+            include_str!("spans.sql"),
             include_str!("../traces/handoffs.sql"),
             " select trace_id,name,duration_ns,
             floor(extract(epoch from received_at)/3600)::bigint as hour
-            from handoffs where caller=$2 and callee=$3
+            from handoffs where caller=$8 and callee=$9
             order by duration_ns desc, trace_id"
         );
-        sqlx::query_as(sql)
-            .bind(project)
+        scope
+            .query(project, sql)
             .bind(&edge.caller)
             .bind(&edge.callee)
             .fetch_all(db)
             .await?
     } else {
-        sqlx::query_as(
-        "select a.trace_id, a.name, a.duration_ns, floor(extract(epoch from t.last_seen)/3600)::bigint as hour
-           from agent_runs_24h a join trace_summaries t using (project_id,trace_id)
-          where a.project_id=$1
-          order by a.duration_ns desc, a.trace_id"
-    ).bind(project).fetch_all(db).await?
+        scope.query(project,concat!(include_str!("spans.sql"),include_str!("runs.sql"),
+            "select trace_id, name, duration_ns, floor(extract(epoch from last_seen)/3600)::bigint as hour
+             from runs order by duration_ns desc, trace_id"
+        )).fetch_all(db).await?
     };
     let mut result = Latency {
         first_hour,
-        hours: Default::default(),
+        hours: (first_hour..=last_hour).map(|_| Hour::default()).collect(),
         slowest: vec![],
         selected: None,
     };

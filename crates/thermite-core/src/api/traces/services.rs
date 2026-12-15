@@ -1,5 +1,6 @@
 //! Observed cross-service parent/child spans. No inferred peers or span links.
 use super::{AppError, AppResult, OrgId, PgPool, Serialize};
+use crate::api::agents::Scope;
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Edge {
@@ -33,8 +34,16 @@ pub async fn service_map(
     slug: &str,
     pair: Option<(&str, &str)>,
 ) -> AppResult<ServiceMap> {
-    let project = org.project(db, slug).await?;
-    let sql = concat!(include_str!("handoffs.sql"), ", metrics as (
+    scoped_map(db, org.project(db, slug).await?, &Scope::default(), pair).await
+}
+
+pub async fn scoped_map(
+    db: &PgPool,
+    project: i64,
+    scope: &Scope,
+    pair: Option<(&str, &str)>,
+) -> AppResult<ServiceMap> {
+    let sql = concat!(include_str!("../agents/spans.sql"),include_str!("handoffs.sql"), ", metrics as (
             select caller, callee, count(*) as spans, count(*) filter (where failed) as failed,
                    percentile_disc(0.95) within group (order by duration_ns) as p95_ns,
                    count(*) filter (where recent) as recent_spans,
@@ -50,10 +59,10 @@ pub async fn service_map(
             select *, row_number() over (order by rise_ns desc nulls last, p95_ns desc, spans desc, caller, callee) as pos
             from changes
         )
-        select * from ranked where pos <= 13 or (caller=$2 and callee=$3) order by pos");
+        select * from ranked where pos <= 13 or (caller=$8 and callee=$9) order by pos");
     let (caller, callee) = pair.unzip();
-    let mut edges: Vec<Edge> = sqlx::query_as(sql)
-        .bind(project)
+    let mut edges: Vec<Edge> = scope
+        .query(project, sql)
         .bind(caller)
         .bind(callee)
         .fetch_all(db)

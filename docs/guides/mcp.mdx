@@ -19,6 +19,23 @@ of the `Host` allowlist the MCP layer validates against, so a wrong value fails 
 once — see [Self-hosting](/docs/getting-started/self-hosting#behind-a-reverse-proxy).
 </Note>
 
+## Thermite skill
+
+The `thermite` skill guides an agent through project setup, error triage, release checks,
+trace investigations and visual reports. After connecting, try asking your agent
+
+> Use the Thermite skill to investigate failed checkout traces in the last six hours.
+> Show me the evidence and a report preview.
+
+Clients can discover the skill with `skills/list`, fetch its manifest with `skills/get`
+and read `skill://thermite/SKILL.md` with `resources/read`. If your client only supports
+tools, ask it to call `get_thermite_skill` with no arguments.
+
+The same guide is public on your Thermite instance at
+`/.well-known/agent-skills/thermite/SKILL.md`. The discovery index at
+`/.well-known/agent-skills/index.json` includes the file's SHA-256 digest.
+Accessing project data still requires authentication.
+
 ## Claude Code
 
 <Steps>
@@ -171,6 +188,7 @@ from someone who knows the system is worth more than another pass over the stack
 
 | Tool | What it does |
 | --- | --- |
+| `get_thermite_skill` | Read the Thermite workflow guide without arguments |
 | `whoami` | Organizations and roles available to this connection |
 | `list_projects` | Projects with unresolved counts and 24-hour volume |
 | `create_project` | Creates a project and returns its DSN |
@@ -185,7 +203,8 @@ from someone who knows the system is worth more than another pass over the stack
 | `compare_models` | Up to 20 models by call volume, grouped by provider, with latency, failures, tokens and cost |
 | `list_slow_tools` | Up to 20 tools by p95 duration, with the slowest trace ID for each |
 | `list_expensive_runs` | Up to 10 traces by reported USD cost, excluding unknown costs |
-| `build_agent_report` | Compose a live 24-hour report with a dashboard link and the data for each panel |
+| `build_agent_report` | Preview a filtered report with server-computed charts and a live dashboard link |
+| `save_agent_report` | Save an investigation with findings, charts and a link for project members |
 | `list_failed_traces` | Returns a `traces` array with up to 50 recent traces containing failed spans in `project` |
 | `get_trace` | Timeline, usage and related issue IDs for `project` and `trace_id` |
 | `list_monitors` | Cron monitors and their current status — see [Cron monitoring](/docs/guides/cron) |
@@ -231,21 +250,21 @@ The map works with ordinary OTLP traces, including projects without agent metada
 ```
 
 A connection requires a direct parent and child in the same project and trace,
-both received in the last 24 hours, with distinct known service names.
+both received in the selected window, with distinct known service names.
 Each child contributes its own duration and failure status. Retries count separately.
 The map cannot infer missing peers or prove the cause of an overall slowdown.
 
 Thermite shows up to 12 connections, ranked by absolute p95 increase in the last
-hour versus the preceding 23 hours, then by 24-hour p95. The first connection
+hour of the window versus its earlier hours, then by p95 across the whole window. The first connection
 is selected by default. Comparisons require 20 spans in each period because
 the nearest-rank p95 is the maximum for smaller samples. If no qualifying
-connection slowed down, the map highlights the highest 24-hour p95.
+connection slowed down, the map highlights the highest p95 in the window.
 
 Select a connection or pass both `caller` and `callee` to focus on a displayed
 pair. A linked pair stays visible if it drops below the top 12 while its spans are still in the window. With `service_map`, the latency chart and heatmap measure the selected
 downstream spans. Selecting a time and duration range opens the full trace of
 the slowest matching span. The trace picker lists each matching trace once.
-Agent usage and cost panels remain project-wide.
+Agent usage and cost panels use the same trace filters and time window across all connections.
 
 ### Panel selection
 
@@ -253,10 +272,66 @@ Choose one to four distinct panels in display order. You can also use
 `model_latency`, `model_failures` (ranked by failure rate) and `model_cost`.
 Model panels cover the 20 most called models. Unknown costs are omitted.
 
-Open the returned URL while signed in to the same organization. Thermite reads
-the last 24 hours again on each visit. Expand a tool or run report to open its
-source traces. The URL contains the selection and may include a trace ID. It omits question text and span contents.
-You can also try preset questions on **Agent analytics** without an MCP client.
+A live report refreshes on each visit. Its URL includes the selection, filters
+and any explicit trace ID. Open it while signed in to the same organization.
+
+### Save an investigation
+
+Ask your MCP agent “Look at failed checkout traces over the last six hours.
+Show where requests spent time, save your findings and give me the report link.”
+
+First the agent previews the measurements with `build_agent_report`.
+
+```json
+{
+  "project": "store",
+  "panels": ["service_map", "run_latency", "run_heatmap", "run_waterfall"],
+  "filters": {"service": "checkout", "failed_only": true, "window_hours": 6}
+}
+```
+
+- `window_hours` accepts whole hours from 1 to 24 and defaults to 24. `end_utc`
+  accepts an RFC 3339 timestamp and defaults to now. Thermite uses span receipt
+  times, including the start and excluding the end.
+- `service`, `model` and `tool` match exact names. A matching trace must meet
+  every supplied condition, possibly on different spans. `failed_only` requires
+  a failed span. Other spans in each matching trace still contribute to totals.
+- To focus on one connection, pass `caller` and `callee` alongside `panels`.
+  A one-hour window shows p95 without a comparison.
+
+After inspecting the preview, the agent can call `save_agent_report`. Use the
+preview's `end_utc` in `report.filters` to keep the same time window. The
+example findings below are illustrative.
+
+```json
+{
+  "report": {
+    "project": "store",
+    "panels": ["service_map", "run_latency", "run_heatmap", "run_waterfall"],
+    "filters": {
+      "service": "checkout",
+      "failed_only": true,
+      "window_hours": 6,
+      "end_utc": "2026-12-15T12:00:00Z"
+    }
+  },
+  "notes": {
+    "title": "Checkout retries",
+    "findings": ["The slowest matching trace contains two payment attempts."],
+    "recommendation": "Check the payment provider logs for the first attempt."
+  }
+}
+```
+
+Thermite recalculates the charts when saving. The agent supplies a plain-text
+title (up to 120 characters), one to five findings and an optional next step
+(up to 600 characters each). Keep secrets and raw request data out of notes.
+The agent's interpretation is labeled separately from Thermite's measurements.
+
+Open **Agent analytics → Saved reports** to find the latest 20 investigations.
+The returned URL contains a report ID and requires access to the project.
+Aggregate charts and notes persist even after trace retention removes the
+underlying spans. Waterfalls and drill-downs use the traces still available.
 
 ## REST, for everything else
 

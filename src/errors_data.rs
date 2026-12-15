@@ -7,6 +7,7 @@
 //! reads that may serve a visitor (each checks the project it is about to return), the signed-in
 //! [`LoggedInData`] for everything else. A page cannot reach a function without producing one.
 
+use crate::agent_report::saved;
 use crate::models::AppError;
 use crate::models::errors::{
     DeadLetterRow, EventDetail, EventRef, FeedRow, IssueDetail, IssueQuery, IssueRow, MonitorRow,
@@ -438,22 +439,30 @@ pub async fn trace_endpoint(user: &LoggedInData, slug: &str) -> Result<String, A
 pub async fn agent_report(
     user: &LoggedInData,
     slug: &str,
-    panels: &[crate::agent_report::Panel],
-    cell: Option<(i64, usize)>,
-    trace_id: Option<&str>,
-    pair: Option<(&str, &str)>,
+    selection: crate::agent_report::Selection<'_>,
 ) -> Result<crate::agent_report::Dashboard, AppError> {
-    crate::agent_report::build(
-        &thermite().db,
-        user.org.scope(),
-        slug,
-        panels,
-        cell,
-        trace_id,
-        pair,
-    )
-    .await
-    .map_err(app_error)
+    crate::agent_report::build(&thermite().db, user.org.scope(), slug, selection)
+        .await
+        .map_err(app_error)
+}
+
+pub async fn saved_report(
+    user: &LoggedInData,
+    slug: &str,
+    id: uuid::Uuid,
+) -> Result<saved::Snapshot, AppError> {
+    saved::get(&thermite().db, user.org.scope(), slug, id)
+        .await
+        .map_err(app_error)
+}
+
+pub async fn recent_reports(
+    user: &LoggedInData,
+    slug: &str,
+) -> Result<Vec<saved::Summary>, AppError> {
+    saved::recent(&thermite().db, user.org.scope(), slug)
+        .await
+        .map_err(app_error)
 }
 
 pub async fn recent_traces(

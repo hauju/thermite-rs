@@ -6,6 +6,7 @@
 //! keeps the board current, and none of it is needed for the page to work.
 
 pub mod agents;
+pub mod reports;
 pub mod settings;
 pub mod traces;
 

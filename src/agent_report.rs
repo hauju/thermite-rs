@@ -1,11 +1,14 @@
 //! An agent selects and orders these panels. Only Thermite supplies data and links.
+pub mod saved;
+
+use chrono::{DateTime, Duration, Utc};
 use oxidt_genui::{
     charts::{Band, Chart, Dependency, Interval, Series},
     view::View,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use thermite_core::api::agents::{Model, Report};
+use thermite_core::api::agents::{Model, Report, Scope};
 use thermite_core::{
     AppError, AppResult,
     api::{
@@ -16,12 +19,12 @@ use thermite_core::{
         },
         traces::{
             self,
-            services::{ServiceMap, service_map},
+            services::{ServiceMap, scoped_map},
         },
     },
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Panel {
     /// Tool p95 in milliseconds, with the slowest trace per tool.
@@ -75,6 +78,117 @@ pub fn path(project: &str, org: i64, panels: &[Panel]) -> String {
     format!("/projects/{project}/agents?org={org}&report={keys}")
 }
 
+#[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Filters {
+    /// Duration in hours, 1 to 24. Defaults to 24.
+    pub window_hours: Option<u8>,
+    /// Exclusive RFC 3339 end time. Omit for a rolling window or reuse the end_utc returned by a preview.
+    pub end_utc: Option<String>,
+    /// Only traces containing this exact service name.
+    pub service: Option<String>,
+    /// Only traces containing this exact model name.
+    pub model: Option<String>,
+    /// Only traces containing this exact tool name.
+    pub tool: Option<String>,
+    /// Only traces with at least one failed span in the window.
+    #[serde(default)]
+    pub failed_only: bool,
+}
+
+impl Filters {
+    pub fn scope(&self) -> Result<Scope, &'static str> {
+        let hours = self.window_hours.unwrap_or(24);
+        if !(1..=24).contains(&hours) {
+            return Err("Choose a window of 1 to 24 hours.");
+        }
+        for name in [&self.service, &self.model, &self.tool]
+            .into_iter()
+            .flatten()
+        {
+            if name.trim().is_empty()
+                || name.chars().count() > 160
+                || name.chars().any(char::is_control)
+            {
+                return Err("Choose a nonblank filter name of up to 160 characters.");
+            }
+        }
+        let now = Utc::now();
+        let end = match &self.end_utc {
+            Some(raw) => raw
+                .parse::<DateTime<Utc>>()
+                .map_err(|_| "Use an RFC 3339 end time.")?,
+            None => now,
+        };
+        if end > now || end.timestamp() < 0 {
+            return Err("Choose an end time between 1970 and now.");
+        }
+        Ok(Scope {
+            start: end - Duration::hours(hours.into()),
+            end,
+            service: self.service.clone(),
+            model: self.model.clone(),
+            tool: self.tool.clone(),
+            failed_only: self.failed_only,
+        })
+    }
+
+    pub fn path(&self, project: &str, org: i64, panels: &[Panel]) -> String {
+        let mut url = path(project, org, panels);
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(hours) = self.window_hours {
+            query.append_pair("window_hours", &hours.to_string());
+        }
+        for (key, value) in [
+            ("end_utc", &self.end_utc),
+            ("service", &self.service),
+            ("model", &self.model),
+            ("tool", &self.tool),
+        ] {
+            if let Some(value) = value {
+                query.append_pair(key, value);
+            }
+        }
+        if self.failed_only {
+            query.append_pair("failed_only", "true");
+        }
+        let args = query.finish();
+        if !args.is_empty() {
+            url.push('&');
+            url.push_str(&args);
+        }
+        url
+    }
+
+    pub fn label(&self, scope: &Scope) -> String {
+        let mut labels = vec![if self.end_utc.is_some() {
+            format!(
+                "{} – {} UTC",
+                scope.start.format("%d %b %Y %H:%M"),
+                scope.end.format("%d %b %Y %H:%M")
+            )
+        } else {
+            match self.window_hours.unwrap_or(24) {
+                1 => "Last hour".into(),
+                h => format!("Last {h} hours"),
+            }
+        }];
+        for (name, value) in [
+            ("Service", &self.service),
+            ("Model", &self.model),
+            ("Tool", &self.tool),
+        ] {
+            if let Some(value) = value {
+                labels.push(format!("{name} = {value}"));
+            }
+        }
+        if self.failed_only {
+            labels.push("Failed traces only".into());
+        }
+        labels.join(" · ")
+    }
+}
+
 impl Panel {
     fn key(self) -> &'static str {
         match self {
@@ -110,6 +224,7 @@ impl Panel {
         data: Option<&Latency>,
         trace: Option<&traces::Trace>,
         services: Option<&ServiceMap>,
+        hours: i64,
     ) -> Option<Card> {
         // Preserve sub-millisecond spans and avoid long fractional labels for slower calls.
         let ms = |ns: i64| {
@@ -153,7 +268,7 @@ impl Panel {
                     })
                     .collect();
                 return Some(Card::Chart(Chart::Dependencies {
-                    title: "Service dependencies · p95 over 24h".into(),
+                    title: format!("Service dependencies · p95 over {hours}h"),
                     edges,
                 }));
             }
@@ -204,30 +319,7 @@ impl Panel {
                     }
                 }));
             }
-            Self::RunWaterfall => {
-                let trace = trace?;
-                let start = trace.summary.start_ns;
-                let intervals = traces::tree(&trace.spans)
-                    .into_iter()
-                    .map(|(span, depth, _)| Interval {
-                        label: if services.is_some() {
-                            format!("{} · {}", span.service, span.name)
-                        } else {
-                            span.name.clone()
-                        },
-                        detail: format!("{} · {}", span.service, span.span_id),
-                        start_ns: span.start_ns.abs_diff(start),
-                        end_ns: span.end_ns.abs_diff(start),
-                        depth,
-                        failed: span.failed,
-                    })
-                    .collect();
-                return Some(Card::Chart(Chart::Waterfall {
-                    title: format!("{} · {}", self.title(), trace.summary.name),
-                    duration_ns: trace.summary.end_ns.abs_diff(start),
-                    intervals,
-                }));
-            }
+            Self::RunWaterfall => return Some(waterfall(trace?, services.is_some())),
             Self::ToolLatency => {
                 for tool in &report.tools {
                     rows.push(vec![tool.tool.clone(), ms(tool.p95_ns).to_string()]);
@@ -290,10 +382,34 @@ impl Panel {
     }
 }
 
+pub fn waterfall(trace: &traces::Trace, services: bool) -> Card {
+    let start = trace.summary.start_ns;
+    let intervals = traces::tree(&trace.spans)
+        .into_iter()
+        .map(|(span, depth, _)| Interval {
+            label: if services {
+                format!("{} · {}", span.service, span.name)
+            } else {
+                span.name.clone()
+            },
+            detail: format!("{} · {}", span.service, span.span_id),
+            start_ns: span.start_ns.abs_diff(start),
+            end_ns: span.end_ns.abs_diff(start),
+            depth,
+            failed: span.failed,
+        })
+        .collect();
+    Card::Chart(Chart::Waterfall {
+        title: format!("{} · {}", Panel::RunWaterfall.title(), trace.summary.name),
+        duration_ns: trace.summary.end_ns.abs_diff(start),
+        intervals,
+    })
+}
+
 pub const BAND_LABELS: [&str; BANDS_MS.len()] =
     ["≥10 s", "5–10 s", "1–5 s", "0.5–1 s", "0.1–0.5 s", "<0.1 s"];
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Card {
     Basic(View),
@@ -335,6 +451,7 @@ pub fn service_path(base: &str, caller: &str, callee: &str) -> String {
 }
 
 pub struct Dashboard {
+    pub project: i64,
     pub report: Report,
     pub cards: Vec<Option<Card>>,
     pub latency: Option<Latency>,
@@ -342,15 +459,28 @@ pub struct Dashboard {
     pub trace: Option<traces::Trace>,
 }
 
+pub struct Selection<'a> {
+    pub panels: &'a [Panel],
+    pub scope: &'a Scope,
+    pub cell: Option<(i64, usize)>,
+    pub trace_id: Option<&'a str>,
+    pub pair: Option<(&'a str, &'a str)>,
+}
+
 pub async fn build(
     db: &sqlx::PgPool,
     org: OrgId,
     slug: &str,
-    panels: &[Panel],
-    cell: Option<(i64, usize)>,
-    trace_id: Option<&str>,
-    pair: Option<(&str, &str)>,
+    selection: Selection<'_>,
 ) -> AppResult<Dashboard> {
+    let Selection {
+        panels,
+        scope,
+        cell,
+        trace_id,
+        pair,
+    } = selection;
+    let project = org.project(db, slug).await?;
     use Panel::*;
     if cell.is_some() && !panels.contains(&RunHeatmap) {
         return Err(AppError::BadRequest(
@@ -363,7 +493,7 @@ pub async fn build(
         ));
     }
     let services = if panels.contains(&ServiceMap) {
-        Some(service_map(db, org, slug, pair).await?)
+        Some(scoped_map(db, project, scope, pair).await?)
     } else if pair.is_some() {
         return Err(AppError::BadRequest(
             "Choose service_map to filter a connection.".into(),
@@ -375,13 +505,13 @@ pub async fn build(
     if services.is_some() && edge.is_none() && (cell.is_some() || trace_id.is_some()) {
         return Err(AppError::NotFound);
     }
-    let report = agents::report(db, org, slug).await?;
+    let report = agents::scoped_report(db, project, scope).await?;
     let latency = if (services.is_none() || edge.is_some())
         && panels
             .iter()
             .any(|p| matches!(p, RunLatency | RunHeatmap | RunWaterfall))
     {
-        Some(latency(db, org, slug, cell, trace_id, edge).await?)
+        Some(latency(db, project, scope, cell, trace_id, edge).await?)
     } else {
         None
     };
@@ -391,9 +521,18 @@ pub async fn build(
     };
     let cards = panels
         .iter()
-        .map(|p| p.card(&report, latency.as_ref(), trace.as_ref(), services.as_ref()))
+        .map(|p| {
+            p.card(
+                &report,
+                latency.as_ref(),
+                trace.as_ref(),
+                services.as_ref(),
+                (scope.end - scope.start).num_hours(),
+            )
+        })
         .collect();
     Ok(Dashboard {
+        project,
         report,
         cards,
         services,

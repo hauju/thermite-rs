@@ -84,6 +84,7 @@ async fn llms_txt_is_served_without_authentication(pool: PgPool) {
     assert_eq!(res.status(), 200);
     let body = res.text().await.unwrap();
     assert!(body.contains("POST /mcp"), "must point at the MCP endpoint");
+    assert!(body.contains("http://localhost:8099/.well-known/agent-skills/thermite/SKILL.md"));
     assert!(
         body.contains("claim_triage"),
         "must describe the triage loop"
@@ -736,6 +737,101 @@ async fn mcp_initialize_negotiates_down_to_the_clients_protocol_version(pool: Pg
     let body = body.expect("initialize returned no JSON-RPC payload");
     assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(body["result"]["serverInfo"]["name"], "thermite");
+    let capabilities = &body["result"]["capabilities"];
+    assert!(capabilities["resources"].is_object());
+    assert!(capabilities["extensions"][rmcp::model::SKILLS_EXTENSION_ID].is_object());
+}
+
+#[sqlx::test]
+async fn thermite_skill_is_identical_over_public_discovery_mcp_and_tools(pool: PgPool) {
+    use serde_json::json;
+    let token = seed_key(&pool).await;
+    let base = serve(pool).await;
+    let index = client()
+        .get(format!("{base}/.well-known/agent-skills/index.json"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    let entry = &index["skills"][0];
+    assert_eq!(entry["name"], "thermite");
+    let path = entry["url"].as_str().unwrap();
+    let response = client()
+        .get(format!("{base}{path}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(
+        response.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/markdown")
+    );
+    let markdown = response.text().await.unwrap();
+    assert_eq!(markdown, include_str!("../../skills/thermite/SKILL.md"));
+    assert_eq!(
+        entry["digest"],
+        rmcp::model::sha256_digest(markdown.as_bytes())
+    );
+
+    let session = mcp_handshake(&base, &token, "2025-06-18").await;
+    let uri = "skill://thermite/SKILL.md";
+    let call = async |method: &str, params: serde_json::Value| {
+        let (_, _, response) = mcp_call(
+            &base,
+            &token,
+            Some(&session),
+            json!({
+                "jsonrpc":"2.0","id":2,"method":method,"params":params
+            }),
+        )
+        .await;
+        response.unwrap()
+    };
+    let list = call("skills/list", json!({})).await;
+    let skills = list["result"]["skills"].as_array().expect("skills/list");
+    assert_eq!(skills.len(), 1);
+    let skill = &skills[0];
+    assert_eq!(skill["uri"], uri);
+    assert_eq!(skill["frontmatter"]["description"], entry["description"]);
+    assert_eq!(skill["resources"][0]["digest"], entry["digest"]);
+    assert_eq!(skill["resources"][0]["size"], markdown.len());
+    let manifest = call("skills/get", json!({"uri":uri})).await;
+    assert_eq!(&manifest["result"]["skill"], skill);
+    let resources = call("resources/list", json!({})).await;
+    assert_eq!(resources["result"]["resources"][0]["uri"], uri);
+    let file = call("resources/read", json!({"uri":uri})).await;
+    let content = &file["result"]["contents"][0];
+    assert_eq!(content["mimeType"], "text/markdown");
+    assert_eq!(content["text"], markdown);
+    let fallback = call(
+        "tools/call",
+        json!({"name":"get_thermite_skill","arguments":{}}),
+    )
+    .await;
+    assert_eq!(fallback["result"]["content"][0]["text"], markdown);
+
+    for (method, params) in [
+        ("skills/list", json!({"cursor":"unknown"})),
+        ("resources/list", json!({"cursor":"unknown"})),
+        ("skills/get", json!({"uri":"skill://other/SKILL.md"})),
+        (
+            "resources/read",
+            json!({"uri":"skill://thermite/../Cargo.toml"}),
+        ),
+    ] {
+        let result = call(method, params).await;
+        assert!(
+            result["error"].is_object() && result.get("result").is_none(),
+            "{result}"
+        );
+    }
 }
 
 #[sqlx::test]
@@ -762,6 +858,7 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         .collect();
     // The triage loop an agent drives, plus the reads it needs to do it.
     for expected in [
+        "get_thermite_skill",
         "list_projects",
         "list_issues",
         "get_issue",
@@ -775,6 +872,7 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         "list_slow_tools",
         "list_expensive_runs",
         "build_agent_report",
+        "save_agent_report",
         "pending_triage",
         "claim_triage",
         "ack_triage",
@@ -1379,6 +1477,7 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
         "/projects",
         "/projects/api/traces?trace=abc&failed=true",
         "/projects/crew/agents?org=1&report=model_cost,tool_latency",
+        "/projects/crew/reports?org=1",
     ] {
         let response = http.get(format!("{base}{path}")).send().await.unwrap();
         assert!(response.status().is_redirection(), "{path}");
@@ -1673,6 +1772,7 @@ async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
             .status(),
         400
     );
+    report_tests::saved_investigation(&pool, &base, &cookie).await;
     org_tests::page_rest_and_mcp_cannot_read_or_change_a_foreign_project(pool, base).await;
 }
 
@@ -1789,3 +1889,6 @@ async fn a_wrong_password_is_refused(pool: PgPool) {
 
 #[path = "org_tests.rs"]
 mod org_tests;
+
+#[path = "report_tests.rs"]
+mod report_tests;

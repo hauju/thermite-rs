@@ -97,11 +97,12 @@ reqwest = { version = "0.13", default-features = false, features = [
 
 # MCP server (Streamable HTTP transport). rmcp 3 negotiates every protocol version from
 # 2024-11-05 through 2026-07-28, so new and old clients both work.
-rmcp = { version = "3.0", features = [
+rmcp = { version = "3.9", features = [
     "server",
     "transport-streamable-http-server",
     "macros",
 ], optional = true }
+serde_yaml = { version = "0.9", optional = true }
 schemars = { version = "1.2", optional = true }
 # The shared setup_project / verify_setup response shape, so agents learn it once across apps.
 agent-setup = { version = "1", optional = true }
@@ -147,6 +148,7 @@ server = [
     "dep:rustls",
     "dep:reqwest",
     "dep:rmcp",
+    "dep:serde_yaml",
     "dep:schemars",
     "dep:agent-setup",
     "dep:oxidt-mcp-card",

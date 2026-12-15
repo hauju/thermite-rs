@@ -28,7 +28,13 @@ async fn sign_in(base: &str) -> String {
         .to_string()
 }
 
-async fn tool(base: &str, token: &str, session: &str, name: &str, arguments: Value) -> Value {
+pub(super) async fn tool(
+    base: &str,
+    token: &str,
+    session: &str,
+    name: &str,
+    arguments: Value,
+) -> Value {
     let (_, _, payload) = mcp_call(base, token, Some(session), json!({
         "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":arguments}
     })).await;
@@ -447,6 +453,14 @@ pub(super) async fn page_rest_and_mcp_cannot_read_or_change_a_foreign_project(
         ("compare_models", json!({"project":"private"})),
         ("list_expensive_runs", json!({"project":"private"})),
         ("list_slow_tools", json!({"project":"private"})),
+        (
+            "build_agent_report",
+            json!({"project":"private","panels":["service_map"]}),
+        ),
+        (
+            "save_agent_report",
+            json!({"report":{"project":"private","panels":["service_map"]},"notes":{"title":"Private","findings":["test"]}}),
+        ),
         ("fix_record", json!({"project":"private"})),
         ("pending_triage", json!({"project":"private"})),
         (

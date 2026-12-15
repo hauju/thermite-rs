@@ -220,6 +220,7 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         .merge(server::llms::llms_router(&app_state.config.base_url))
         // GET /.well-known/ai-catalog.json and /mcp/server-card — SEP-2127 discovery.
         .merge(server::card::card_router(&app_state.config.base_url))
+        .merge(server::skill::router())
         // GET /stats.js and POST /e: the Oxidt Analytics tracker and its beacons, relayed
         // first-party so blockers cannot silently drop them. Absent without an analytics key.
         .merge(server::analytics_relay::router(analytics_key, trust_proxy))

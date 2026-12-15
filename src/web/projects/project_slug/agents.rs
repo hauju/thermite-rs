@@ -25,6 +25,12 @@ struct Selection {
     trace: Option<String>,
     caller: Option<String>,
     callee: Option<String>,
+    window_hours: Option<u8>,
+    end_utc: Option<String>,
+    service: Option<String>,
+    model: Option<String>,
+    tool: Option<String>,
+    failed_only: Option<bool>,
 }
 
 #[page]
@@ -50,7 +56,18 @@ async fn agents(cx: &Cx) -> Result<impl View> {
     };
     let pair = reports::service_pair(query.caller.as_deref(), query.callee.as_deref())
         .map_err(bad_request)?;
-    let report_path = reports::path(&slug, user.org.id, &panels);
+    let filters = reports::Filters {
+        window_hours: query.window_hours,
+        end_utc: query.end_utc.clone(),
+        service: query.service.clone(),
+        model: query.model.clone(),
+        tool: query.tool.clone(),
+        failed_only: query.failed_only.unwrap_or(false),
+    };
+    let scope = filters.scope().map_err(bad_request)?;
+    let period = filters.label(&scope);
+    let hours = filters.window_hours.unwrap_or(24);
+    let report_path = filters.path(&slug, user.org.id, &panels);
     // A cell can open a detail view even when all four report slots are occupied.
     if cell.is_some()
         && panels.contains(&Panel::RunHeatmap)
@@ -64,9 +81,20 @@ async fn agents(cx: &Cx) -> Result<impl View> {
         latency,
         trace,
         services,
-    } = agent_report(user, &slug, &panels, cell, query.trace.as_deref(), pair)
-        .await
-        .web()?;
+        ..
+    } = agent_report(
+        user,
+        &slug,
+        reports::Selection {
+            panels: &panels,
+            scope: &scope,
+            cell,
+            trace_id: query.trace.as_deref(),
+            pair,
+        },
+    )
+    .await
+    .web()?;
     let first_hour = latency.as_ref().map_or(0, |d| d.first_hour);
     let selected = services.as_ref().and_then(|map| map.focus());
     let base = match selected {
@@ -104,7 +132,7 @@ async fn agents(cx: &Cx) -> Result<impl View> {
         ),
     ];
     let prompt = format!(
-        "Use Thermite's build_agent_report for project {slug} in organization {}. Which tools were slow and which runs cost the most in the last 24 hours? Include the report link.",
+        "Investigate the last 6 hours for project {slug} in organization {} with build_agent_report. Which tools were slow and which runs cost the most? Save the findings and a suggested next step with save_agent_report and share the link.",
         user.org.slug
     );
     let stats = report.stats;
@@ -130,16 +158,23 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                     </a>
                     <h1 class="text-2xl font-semibold">(title)</h1>
                     <p class="text-sm text-muted">
+                        (&period)
                         if services.is_some() {
-                            "Last 24 hours · Cross-service spans from all project traces. Each connection measures time in the downstream service."
+                            " · Cross-service spans. Each connection measures time in the downstream service."
                         } else {
-                            "Last 24 hours · One run per trace. A failed span counts even if a retry succeeds."
+                            " · One run per trace. A failed span counts even if a retry succeeds."
                         }
                     </p>
                 </div>
                 <section class="space-y-3">
                     <div class="flex items-center justify-between gap-2">
                         <h2 class="font-semibold">"Ask Thermite"</h2>
+                        <a
+                            class="link text-sm ml-auto"
+                            href=(format!("{board}/reports?org={}", user.org.id))
+                        >
+                            "Saved reports"
+                        </a>
                         if !panels.is_empty() {
                             <a class="link text-sm" href=(format!("{board}/agents"))>
                                 "All analytics"
@@ -172,9 +207,7 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                 </section>
                 if stats.runs == 0 && services.is_none() {
                     <div class="rounded-box border border-base-300 p-6 space-y-2">
-                        <h2 class="font-semibold">
-                            "No agent runs in the last 24 hours"
-                        </h2>
+                        <h2 class="font-semibold">"No agent runs in this window"</h2>
                         <p>
                             "Send OTLP spans with model, tool or agent metadata to this project."
                         </p>
@@ -197,9 +230,9 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                                 <div class="space-y-1">
                                     <h2 class="font-semibold break-words">
                                         (if top.rise_ns.is_some() {
-                                            "Largest p95 rise"
+                                            "Largest p95 rise".to_owned()
                                         } else {
-                                            "Highest 24h p95"
+                                            format!("Highest {hours}h p95")
                                         })
                                         " · "
                                         (&top.caller)
@@ -213,16 +246,18 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                                             top.prior_p95_ns,
                                         ) {
                                             (format!(
-                                                "Up {} to {} in the last hour ({} spans), from {} in the prior 23 hours ({} spans).",
+                                                "Up {} to {} in the last hour ({} spans), from {} in the preceding window ({} spans).",
                                                 duration(delta),
                                                 duration(recent),
                                                 thousands(top.recent_spans),
                                                 duration(prior),
                                                 thousands(top.spans - top.recent_spans),
                                             ))
+                                        } else if hours == 1 {
+                                            "Select a longer window to compare the final hour with earlier spans."
                                         } else {
                                             (format!(
-                                                "{} over {}. No increase found with at least 20 spans in both the last hour and the prior 23 hours.",
+                                                "{} over {}. No increase found with at least 20 spans in both the last hour and the rest of the window.",
                                                 duration(top.p95_ns),
                                                 reports::span_count(top.spans),
                                             ))
@@ -331,7 +366,7 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                                             class="rounded-box border border-base-300 p-6 space-y-2"
                                         >
                                             <h2 class="font-semibold">
-                                                "No cross-service spans in the last 24 hours"
+                                                "No cross-service spans in this window"
                                             </h2>
                                             <p>
                                                 "Send parent and child spans with a shared trace ID and different service.name values to this project."
@@ -395,7 +430,7 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                                                         <a
                                                             class="link"
                                                             href=(reports::service_path(
-                                                                &reports::path(&slug, user.org.id, reports::SERVICE_PANELS),
+                                                                &filters.path(&slug, user.org.id, reports::SERVICE_PANELS),
                                                                 &edge.caller,
                                                                 &edge.callee,
                                                             ))
@@ -433,7 +468,7 @@ async fn agents(cx: &Cx) -> Result<impl View> {
                                             >
                                                 <h3 class="font-medium">(panel.title())</h3>
                                                 <p class="text-muted">
-                                                    "No matching data in the last 24 hours."
+                                                    "No matching data in this window."
                                                 </p>
                                             </div>
                                         } else {
