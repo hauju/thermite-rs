@@ -119,7 +119,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                         href=(format!("{board}{suffix}"))
                         class="inline-flex items-center gap-1.5 text-sm text-muted hover:text-base-content"
                     >
-                        icon(data: lucide::ARROW_LEFT)
+                        icon(data: oxidt_icons::ARROW_LEFT)
                         (format!("Back to issues · {}", detail.project_slug))
                     </a>
                     <div
@@ -144,7 +144,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                                     data-copy=(id.to_string())
                                 >
                                     <span data-copy-label="">(id_label)</span>
-                                    icon(data: lucide::COPY)
+                                    icon(data: oxidt_icons::COPY)
                                 </button>
                             </div>
                             <h1
@@ -173,7 +173,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                                         value="reopen"
                                         class="btn btn-sm btn-outline gap-1.5"
                                     >
-                                        icon(data: lucide::ROTATE_CCW)
+                                        icon(data: oxidt_icons::RESTORE)
                                         "Reopen"
                                     </button>
                                 }
@@ -185,7 +185,7 @@ pub async fn issue(cx: &Cx) -> Result<impl View> {
                                         class="btn btn-sm btn-primary gap-1.5"
                                         title="Reopens on the next event"
                                     >
-                                        icon(data: lucide::CHECK)
+                                        icon(data: oxidt_icons::CHECK)
                                         "Resolve"
                                     </button>
                                     // Only meaningful when the SDK reports releases: keeps the
@@ -646,7 +646,7 @@ async fn regression_range(
                     rel="noopener noreferrer"
                 >
                     "View the diff"
-                    icon(data: lucide::EXTERNAL_LINK)
+                    icon(data: oxidt_icons::OPEN)
                 </a>
             }
         </div>
@@ -704,7 +704,7 @@ async fn analysis_card(cx: &Cx, analysis: &Analysis) -> Result<impl View> {
                 <div class="card-body gap-2">
                     <div class="flex items-center gap-2 flex-wrap text-xs">
                         <span class="text-secondary text-base">
-                            icon(data: lucide::USER_ROUND)
+                            icon(data: oxidt_icons::PERSON)
                         </span>
                         <span class="badge badge-sm badge-neutral">
                             (&analysis.source)
@@ -724,7 +724,7 @@ async fn analysis_card(cx: &Cx, analysis: &Analysis) -> Result<impl View> {
                 <div class="card-body gap-2">
                     <div class="flex items-center gap-2 flex-wrap text-xs">
                         <span class="text-primary text-base">
-                            icon(data: lucide::BOT)
+                            icon(data: oxidt_icons::BOT)
                         </span>
                         <span class="badge badge-sm badge-primary badge-outline">
                             (&analysis.source)
@@ -1045,7 +1045,7 @@ async fn exception_view(
                                             <span
                                                 class="group-open/frames:rotate-90 transition-transform inline-flex"
                                             >
-                                                icon(data: lucide::CHEVRON_RIGHT)
+                                                icon(data: oxidt_icons::RIGHT)
                                             </span>
                                             (format!("{} library frames", frames.len()))
                                         </summary>

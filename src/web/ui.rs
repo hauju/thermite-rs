@@ -132,9 +132,9 @@ async fn flash_toast(cx: &Cx) -> Result<impl View> {
                     >
                         icon(
                             data: if error {
-                                lucide::CIRCLE_X
+                                oxidt_icons::CIRCLE_X
                             } else {
-                                lucide::CIRCLE_CHECK
+                                oxidt_icons::CIRCLE_CHECK
                             },
                             attrs: topcoat::view::attributes! { class="size-3.5" }
                         )
@@ -265,7 +265,7 @@ pub async fn app_shell(
                             class="flex items-center gap-3 px-4 py-2 text-sm border-b border-warning/40 bg-warning/10"
                         >
                             <span class="text-warning shrink-0">
-                                icon(data: lucide::EYE)
+                                icon(data: oxidt_icons::SHOW)
                             </span>
                             <span>
                                 "You are looking at the live demo, read-only. Sign in to get a project of your own."
@@ -288,7 +288,7 @@ pub async fn app_shell(
                                 aria-label="Open the navigation menu"
                             >
                                 icon(
-                                    data: lucide::MENU,
+                                    data: oxidt_icons::MENU,
                                     attrs: topcoat::view::attributes! { class="text-xl" }
                                 )
                             </label>
@@ -365,7 +365,7 @@ pub async fn app_shell(
                                     title="Jump to… (⌘K)"
                                 >
                                     <span class="shrink-0 opacity-80">
-                                        icon(data: lucide::SEARCH)
+                                        icon(data: oxidt_icons::SEARCH)
                                     </span>
                                     <span class="sidebar-label flex-1 text-left">
                                         "Jump to…"
@@ -375,7 +375,7 @@ pub async fn app_shell(
                                 nav_item(
                                     href: "/dashboard",
                                     label: "Dashboard",
-                                    data: lucide::LAYOUT_DASHBOARD
+                                    data: oxidt_icons::DASHBOARD
                                 )
                                 nav_item(
                                     href: "/projects",
@@ -399,19 +399,19 @@ pub async fn app_shell(
                                             title=(format!("Switch project · {name}"))
                                         >
                                             <span class="text-primary">
-                                                icon(data: lucide::FOLDER_KANBAN)
+                                                icon(data: oxidt_icons::PROJECT)
                                             </span>
                                             <span class="sidebar-label truncate flex-1 text-left">
                                                 (name)
                                             </span>
                                             <span class="sidebar-label text-muted">
-                                                icon(data: lucide::CHEVRONS_UP_DOWN)
+                                                icon(data: oxidt_icons::CHEVRONS)
                                             </span>
                                         </button>
                                         nav_item(
                                             href: format!("/projects/{slug}"),
                                             label: "Issues",
-                                            data: lucide::CIRCLE_ALERT,
+                                            data: oxidt_icons::CIRCLE_ALERT,
                                             issue_board: true,
                                             unresolved: current.map(|p| p.unresolved_issues)
                                         )
@@ -424,14 +424,14 @@ pub async fn app_shell(
                                         nav_item(
                                             href: format!("/projects/{slug}/agents"),
                                             label: "Agents",
-                                            data: lucide::BOT,
+                                            data: oxidt_icons::BOT,
                                             child: Some(format!("/projects/{slug}/reports"))
                                         )
                                         if user.org.manages() {
                                             nav_item(
                                                 href: format!("/projects/{slug}/settings"),
                                                 label: "Project settings",
-                                                data: lucide::SETTINGS
+                                                data: oxidt_icons::SETTINGS
                                             )
                                         }
                                     </div>
@@ -444,7 +444,7 @@ pub async fn app_shell(
                                 nav_item(
                                     href: "/docs",
                                     label: "Documentation",
-                                    data: lucide::BOOK_OPEN
+                                    data: oxidt_icons::BOOK_OPEN
                                 )
                             </nav>
                             user_menu(username: &user.username, email: &user.email)
@@ -453,7 +453,7 @@ pub async fn app_shell(
                                 nav_item(
                                     href: "/docs",
                                     label: "Docs",
-                                    data: lucide::BOOK_OPEN
+                                    data: oxidt_icons::BOOK_OPEN
                                 )
                                 nav_item(
                                     href: sign_in.clone(),
@@ -492,7 +492,7 @@ async fn palette(cx: &Cx, projects: &[crate::models::errors::ProjectSummary]) ->
                 <label
                     class="flex items-center gap-2 px-4 py-3 border-b border-base-300"
                 >
-                    <span class="opacity-50">icon(data: lucide::SEARCH)</span>
+                    <span class="opacity-50">icon(data: oxidt_icons::SEARCH)</span>
                     <input
                         name="q"
                         class="grow bg-transparent outline-none text-sm"
@@ -589,7 +589,7 @@ async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
                         <div class="text-xs text-muted truncate">(email)</div>
                     </div>
                     <span class="sidebar-label opacity-60">
-                        icon(data: lucide::CHEVRON_UP)
+                        icon(data: oxidt_icons::UP)
                     </span>
                 </div>
                 <ul
@@ -598,13 +598,13 @@ async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
                 >
                     <li>
                         <a href="/settings">
-                            icon(data: lucide::SETTINGS)
+                            icon(data: oxidt_icons::SETTINGS)
                             "Account settings"
                         </a>
                     </li>
                     <li>
                         <button type="button" data-theme-toggle="">
-                            icon(data: lucide::MOON)
+                            icon(data: oxidt_icons::MOON)
                             "Toggle theme"
                         </button>
                     </li>
@@ -616,7 +616,7 @@ async fn user_menu(cx: &Cx, username: &str, email: &str) -> Result<impl View> {
                                 type="submit"
                                 class="flex items-center gap-2 w-full px-3 py-1.5"
                             >
-                                icon(data: lucide::LOG_OUT)
+                                icon(data: oxidt_icons::LOG_OUT)
                                 "Logout"
                             </button>
                         </form>
@@ -725,7 +725,7 @@ pub async fn copy_button(
             data-copy=(value)
             aria-label="Copy to clipboard"
         >
-            icon(data: lucide::COPY)
+            icon(data: oxidt_icons::COPY)
             <span data-copy-label="">(label.unwrap_or("Copy"))</span>
         </button>
     })

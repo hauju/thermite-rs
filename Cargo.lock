@@ -2484,6 +2484,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxidt-icons"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae4884f7c40eea9b6b9e433625067c3492828f49b84afbc4131c31f9b1bcf54c"
+dependencies = [
+ "topcoat-icon",
+ "topcoat-view",
+]
+
+[[package]]
 name = "oxidt-mcp-card"
 version = "0.1.0"
 source = "git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-mcp-card-v0.1.0#4bb7e8c9e6ba66ffa862f4d1248cbf3617c10816"
@@ -3966,6 +3976,7 @@ dependencies = [
  "oxidt-crypto 0.1.1 (git+https://github.com/oxidt/oxidt-kit.git?tag=oxidt-crypto-v0.1.1)",
  "oxidt-docs-kit-build",
  "oxidt-genui",
+ "oxidt-icons",
  "oxidt-mcp-card",
  "oxidt-smtp",
  "percent-encoding",

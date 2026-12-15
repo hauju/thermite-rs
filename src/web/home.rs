@@ -72,7 +72,7 @@ const STEPS: [(&str, &str, &str); 3] = [
 
 const FEATURES: [(IconData, &str, &str); 6] = [
     (
-        lucide::BOT,
+        oxidt_icons::BOT,
         "Triage over MCP",
         "An MCP server serves issues, stack traces and tags to coding agents, which write their findings back onto the issue.",
     ),
@@ -82,7 +82,7 @@ const FEATURES: [(IconData, &str, &str); 6] = [
         "Point your existing DSN at Thermite. Same envelope and store endpoints, same SDKs, no code change.",
     ),
     (
-        lucide::FINGERPRINT,
+        oxidt_icons::IDENTITY,
         "Grouping that holds",
         "Fingerprints normalize ids, IPs and durations, so one bug stays one issue instead of a thousand.",
     ),
@@ -152,7 +152,7 @@ async fn home(cx: &Cx) -> Result<impl View> {
                             href="/docs"
                             class="landing-hero-rise hero-delay-4 btn btn-ghost btn-lg rounded-xl gap-2"
                         >
-                            icon(data: lucide::BOOK_OPEN)
+                            icon(data: oxidt_icons::BOOK_OPEN)
                             "Read the docs"
                         </a>
                         // The whole migration, shown rather than claimed: a reader can hold this

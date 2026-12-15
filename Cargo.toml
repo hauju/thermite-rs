@@ -28,6 +28,7 @@ tracing = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 
 [dependencies]
+oxidt-icons = { version = "0.1", features = ["topcoat"] }
 # Framework: every page is rendered on the server by Topcoat; there is no browser build.
 topcoat = { version = "=0.12.1", features = ["tower", "icon-iconify"] }
 

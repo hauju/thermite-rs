@@ -34,7 +34,6 @@ use crate::models::errors::{
 use crate::web::components::{level_icon, rate_chart, sparkline};
 use crate::web::ctx::{WebResultExt, done, reader, require_org, require_user, sign_in_url};
 use crate::web::login::safe_redirect;
-use crate::web::lucide;
 use crate::web::projects::dsn_row;
 use crate::web::ui::{app_shell, copy_button, org_field};
 
@@ -244,7 +243,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
                     if !recent.is_empty() {
                         <div class="flex items-center gap-2 text-sm mb-6">
                             <span class="text-success">
-                                icon(data: lucide::CIRCLE_CHECK)
+                                icon(data: oxidt_icons::CIRCLE_CHECK)
                             </span>
                             "No issues reported"
                         </div>
@@ -254,7 +253,7 @@ pub async fn board(cx: &Cx) -> Result<impl View> {
                                 class="cursor-pointer text-sm font-medium flex items-center gap-2 py-3"
                             >
                                 <span class="group-open:rotate-90">
-                                    icon(data: lucide::CHEVRON_RIGHT)
+                                    icon(data: oxidt_icons::RIGHT)
                                 </span>
                                 "Set up error tracking"
                             </summary>
@@ -618,7 +617,7 @@ async fn filter_bar(
                 }
             }
             <label class="input input-sm border-base-300 flex-1 min-w-36">
-                <span class="text-muted">icon(data: lucide::SEARCH)</span>
+                <span class="text-muted">icon(data: oxidt_icons::SEARCH)</span>
                 <input
                     class="min-w-0 grow"
                     type="search"
@@ -865,7 +864,7 @@ async fn issue_card(cx: &Cx, row: &IssueRow, selectable: bool, suffix: &str) -> 
                                 class="badge badge-sm badge-outline border-primary/40 text-primary gap-1 shrink-0"
                                 title="An agent has posted a diagnosis"
                             >
-                                icon(data: lucide::BOT)
+                                icon(data: oxidt_icons::BOT)
                                 // Icon only on a phone, where the word took the title's room.
                                 <span class="hidden sm:inline">"analysed"</span>
                             </span>

@@ -9,7 +9,6 @@ use topcoat::{
     view::{View, ViewExt, component, view},
 };
 
-use super::lucide;
 use super::meta::{json_ld, person};
 use super::site::{Brand, brand_icon, site_shell};
 use super::ui::mark;
@@ -21,19 +20,19 @@ const DESCRIPTION: &str = "Thermite is built by Hauke Jung, a full-stack develop
 const WHY: [(&str, IconData, &str, &str); 3] = [
     (
         "Philosophy",
-        lucide::BOT,
+        oxidt_icons::BOT,
         "Agent first",
         "Every feature starts from one question: does this get a coding agent, or the human reading behind it, from crash to diagnosis faster? If not, it doesn't ship. Thermite never calls a model itself — your agent runs on your machine, under your key.",
     ),
     (
         "Craft",
-        lucide::CODE,
+        oxidt_icons::CODE,
         "Rust all the way down",
         "Ingest, grouping, the dashboard, the MCP server and the SDK are one Rust workspace. One binary and a Postgres — no Kafka, no ClickHouse, no dozen containers to keep alive at three in the morning.",
     ),
     (
         "Trust",
-        lucide::SHIELD_CHECK,
+        oxidt_icons::SHIELD_CHECK,
         "Built in the EU, hosted where you say",
         "AGPL-3.0: self-host it anywhere and your stack traces never leave a Postgres you control. The hosted version runs on servers in Germany, GDPR by default, with no tracking cookies and no cookie banner to go with them.",
     ),
@@ -73,11 +72,11 @@ async fn about(cx: &Cx) -> Result<impl View> {
                                 class="btn btn-primary rounded-xl gap-2"
                                 href="mailto:mail@haukejung.de"
                             >
-                                icon(data: lucide::MAIL)
+                                icon(data: oxidt_icons::MAIL)
                                 "Get in contact"
                             </a>
                             <a href="/docs" class="btn btn-outline rounded-xl gap-2">
-                                icon(data: lucide::BOOK_OPEN)
+                                icon(data: oxidt_icons::BOOK_OPEN)
                                 "Read the docs"
                             </a>
                             <a href="/#waitlist" class="btn btn-outline rounded-xl">
@@ -158,7 +157,7 @@ async fn about(cx: &Cx) -> Result<impl View> {
                             class="btn btn-primary rounded-xl gap-2"
                             href="mailto:mail@haukejung.de"
                         >
-                            icon(data: lucide::MAIL)
+                            icon(data: oxidt_icons::MAIL)
                             "mail@haukejung.de"
                         </a>
                         <a

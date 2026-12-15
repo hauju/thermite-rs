@@ -10,7 +10,6 @@ use topcoat::{
 
 use super::components::{level_icon, sparkline};
 use super::ctx::{WebResultExt, done, require_org, require_user};
-use super::lucide;
 use super::ui::{app_shell, org_field};
 use crate::errors_data::{dead_letters, project_overview, recent_issues, retry_alert};
 use crate::models::errors::{DeadLetterRow, FeedRow, ProjectOverviewRow, thousands};
@@ -68,7 +67,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                     if feed.is_empty() {
                         <div class="flex items-center gap-2 text-sm text-muted mb-7">
                             <span class="text-success">
-                                icon(data: lucide::CIRCLE_CHECK)
+                                icon(data: oxidt_icons::CIRCLE_CHECK)
                             </span>
                             "No new or reopened issues to review · 24h"
                         </div>
@@ -111,7 +110,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             href="/projects"
                         >
                             "Manage projects"
-                            icon(data: lucide::ARROW_RIGHT)
+                            icon(data: oxidt_icons::ARROW_RIGHT)
                         </a>
                     </div>
                     project_list(rows: &rows)
@@ -481,7 +480,7 @@ async fn overview_row(cx: &Cx, row: &ProjectOverviewRow, peak: i64) -> Result<im
                 </span>
             </div>
             <span class="hidden sm:block w-4 text-muted">
-                icon(data: lucide::CHEVRON_RIGHT)
+                icon(data: oxidt_icons::RIGHT)
             </span>
         </div>
     })

@@ -10,7 +10,6 @@ use topcoat::{
     view::{Unescaped, View, component, view},
 };
 
-use super::lucide;
 use super::site::site_shell;
 
 const IMPRINT_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/imprint.html"));
@@ -82,7 +81,7 @@ async fn legal_document(
             path: path,
             <div class="container mx-auto max-w-3xl px-4 pt-10 pb-20">
                 <a href="/" class="btn btn-ghost btn-sm gap-2 rounded-full mb-8">
-                    icon(data: lucide::ARROW_LEFT)
+                    icon(data: oxidt_icons::ARROW_LEFT)
                     "Back to home"
                 </a>
                 // Trusted: rendered at build time from the repository's own Markdown.

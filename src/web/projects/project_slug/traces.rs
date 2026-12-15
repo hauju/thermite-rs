@@ -5,7 +5,6 @@ use super::project_slug;
 use crate::errors_data::{get_trace, has_service_map, recent_traces, trace_endpoint};
 use crate::models::errors::{ago, thousands};
 use crate::web::ctx::{WebResultExt, require_user};
-use crate::web::lucide;
 use crate::web::ui::app_shell;
 use thermite_core::api::traces::{Span, Summary, Trace, tree};
 use topcoat::{
@@ -237,7 +236,7 @@ pub(super) async fn activity(
                     href=(&base)
                 >
                     "View all traces"
-                    icon(data: lucide::ARROW_RIGHT)
+                    icon(data: oxidt_icons::ARROW_RIGHT)
                 </a>
             </div>
             <div
@@ -276,7 +275,7 @@ pub(super) async fn activity(
                                 aria-label="No failed spans"
                                 title="No failed spans"
                             >
-                                icon(data: lucide::CIRCLE_CHECK)
+                                icon(data: oxidt_icons::CIRCLE_CHECK)
                             </span>
                         }
                         <div class="shrink-0 sm:w-24 text-right tabular-nums">

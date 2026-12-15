@@ -11,7 +11,6 @@ use topcoat::{
     view::{View, view},
 };
 
-use super::lucide;
 use super::ui::document;
 
 /// Content-hashed, so a browser that cached another app's `/icons/icon-192.png` on the same
@@ -60,7 +59,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
             >
                 if site {
                     <a href="/" class="btn btn-ghost btn-sm self-start gap-2">
-                        icon(data: lucide::CHEVRON_LEFT)
+                        icon(data: oxidt_icons::LEFT)
                         (locale.pick("Back", "Zurück"))
                     </a>
                 }

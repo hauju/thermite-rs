@@ -43,8 +43,8 @@ pub async fn level_icon(cx: &Cx, level: &str) -> Result<impl View> {
     // be the glyph inside it: the process died, or it carried on.
     let glyph = match level {
         "fatal" => lucide::OCTAGON_X,
-        "error" => lucide::CIRCLE_ALERT,
-        "warning" => lucide::TRIANGLE_ALERT,
+        "error" => oxidt_icons::CIRCLE_ALERT,
+        "warning" => oxidt_icons::WARNING,
         "info" => lucide::INFO,
         _ => lucide::BUG,
     };

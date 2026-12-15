@@ -15,7 +15,6 @@ use topcoat::{
 use super::ctx::{
     FlashKind, WebResultExt, done, flash, login_data, require_org, require_user, session,
 };
-use super::lucide;
 use super::ui::{app_shell, copy_button, org_field};
 use crate::api_keys::{create_api_key, list_api_keys, revoke_api_key};
 use crate::errors_data::set_display_name;
@@ -593,7 +592,7 @@ async fn api_keys_card(
                     >
                         <div class="flex items-center gap-2 mb-1">
                             <span class="text-success shrink-0">
-                                icon(data: lucide::KEY_ROUND)
+                                icon(data: oxidt_icons::KEY)
                             </span>
                             <span class="font-medium text-success">"Your new key"</span>
                         </div>

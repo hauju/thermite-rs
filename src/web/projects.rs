@@ -17,7 +17,6 @@ use topcoat::{
 };
 
 use super::ctx::{FlashKind, WebResultExt, done, flash, require_org, require_user};
-use super::lucide;
 use super::ui::{app_shell, copy_button};
 use crate::errors_data::{create_project, list_projects};
 use crate::models::errors::ProjectSummary;
@@ -53,7 +52,7 @@ pub async fn page(cx: &Cx) -> Result<impl View> {
                             <summary
                                 class="btn btn-primary btn-sm absolute right-0 top-0"
                             >
-                                icon(data: lucide::PLUS)
+                                icon(data: oxidt_icons::ADD)
                                 "New project"
                             </summary>
                             <div
@@ -156,7 +155,7 @@ async fn project_row(cx: &Cx, project: &ProjectSummary, manages: bool) -> Result
                     data-copy=(&project.dsn)
                     aria-label=(format!("Copy DSN for {}", project.name))
                 >
-                    icon(data: lucide::COPY)
+                    icon(data: oxidt_icons::COPY)
                     <span data-copy-label="">"Copy DSN"</span>
                 </button>
                 if manages {
@@ -166,7 +165,7 @@ async fn project_row(cx: &Cx, project: &ProjectSummary, manages: bool) -> Result
                         aria-label=(format!("Project settings for {}", project.name))
                         title="Project settings"
                     >
-                        icon(data: lucide::SETTINGS)
+                        icon(data: oxidt_icons::SETTINGS)
                     </a>
                 }
             </div>
@@ -185,7 +184,7 @@ async fn project_row(cx: &Cx, project: &ProjectSummary, manages: bool) -> Result
                     class="cursor-pointer text-xs text-muted hover:text-primary flex items-center gap-1 mt-1 w-fit"
                 >
                     <span class="group-open:rotate-90">
-                        icon(data: lucide::CHEVRON_RIGHT)
+                        icon(data: oxidt_icons::RIGHT)
                     </span>
                     (if count == 1 {
                         "1 DSN".to_string()
