@@ -123,7 +123,7 @@ async fn explorer(cx: &Cx) -> Result<impl View> {
                     </div>
                 } else {
                     <div class="overflow-x-auto border border-base-300 rounded-box">
-                        <table class="table">
+                        <table class="table whitespace-nowrap">
                             <thead>
                                 <tr>
                                     <th>"Trace"</th>

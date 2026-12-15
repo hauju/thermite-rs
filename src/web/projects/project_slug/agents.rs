@@ -622,7 +622,7 @@ pub(super) async fn render(cx: &Cx, mut panels: Vec<Panel>, in_traces: bool) -> 
                             <div
                                 class="overflow-x-auto border border-base-300 rounded-box"
                             >
-                                <table class="table tabular-nums">
+                                <table class="table tabular-nums whitespace-nowrap">
                                     <thead>
                                         <tr>
                                             <th>"Model"</th>
@@ -638,7 +638,7 @@ pub(super) async fn render(cx: &Cx, mut panels: Vec<Panel>, in_traces: bool) -> 
                                         for model in &report.models {
                                             <tr>
                                                 <td>
-                                                    <div class="font-medium break-all">(&model.model)</div>
+                                                    <div class="font-medium">(&model.model)</div>
                                                     if let Some(provider) = &model.provider {
                                                         <div class="text-xs text-muted">(provider)</div>
                                                     }
@@ -664,7 +664,7 @@ pub(super) async fn render(cx: &Cx, mut panels: Vec<Panel>, in_traces: bool) -> 
                             <div
                                 class="overflow-x-auto border border-base-300 rounded-box"
                             >
-                                <table class="table tabular-nums">
+                                <table class="table tabular-nums whitespace-nowrap">
                                     <thead>
                                         <tr>
                                             <th>"Tool"</th>
@@ -677,7 +677,7 @@ pub(super) async fn render(cx: &Cx, mut panels: Vec<Panel>, in_traces: bool) -> 
                                     <tbody>
                                         for tool in &report.tools {
                                             <tr>
-                                                <td class="font-medium break-all">(&tool.tool)</td>
+                                                <td class="font-medium">(&tool.tool)</td>
                                                 <td>(thousands(tool.calls))</td>
                                                 <td>(tool.failed)</td>
                                                 <td>(duration(tool.p95_ns))</td>
@@ -704,7 +704,7 @@ pub(super) async fn render(cx: &Cx, mut panels: Vec<Panel>, in_traces: bool) -> 
                             <div
                                 class="overflow-x-auto border border-base-300 rounded-box"
                             >
-                                <table class="table tabular-nums">
+                                <table class="table tabular-nums whitespace-nowrap">
                                     <thead>
                                         <tr>
                                             <th>"Run"</th>
