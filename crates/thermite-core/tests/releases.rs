@@ -313,3 +313,77 @@ async fn the_release_table_is_capped_but_known_versions_still_work(db: PgPool) {
         .unwrap();
     assert_eq!(known, 10_000);
 }
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn deployment_compares_equal_windows_and_scopes_the_release(db: PgPool) {
+    use chrono::{Duration, Utc};
+    use thermite_core::api::{OrgId, releases::deployment_impact};
+    let project = create_project(&db, "demo", PUBLIC_KEY).await;
+    let live = Utc::now() - Duration::minutes(10);
+    ingest(&db, project, &"1".repeat(32), Some("old")).await;
+    let id = the_issue(&db).await["id"].as_i64().unwrap();
+    resolve_until_next_release(&db, id).await;
+    sqlx::query("UPDATE events SET received_at=$1")
+        .bind(live - Duration::minutes(2))
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE notifications SET created_at=$1")
+        .bind(live - Duration::minutes(2))
+        .execute(&db)
+        .await
+        .unwrap();
+    ingest(&db, project, &"2".repeat(32), Some("sha")).await;
+    ingest(&db, project, &"3".repeat(32), Some("other")).await;
+    let start = live.timestamp_nanos_opt().unwrap();
+    sqlx::query(
+        "INSERT INTO trace_spans(project_id,trace_id,span_id,service,name,start_ns,end_ns,failed)
+        SELECT $1, i::text,'a','svc','run',$2::bigint+i*1000000000::bigint,
+           $2::bigint+i*1000000000::bigint+case when i<0 then 10000000 else 20000000 end,false
+        FROM generate_series(-20,19) i",
+    )
+    .bind(project)
+    .bind(start)
+    .execute(&db)
+    .await
+    .unwrap();
+    let report = deployment_impact(&db, ORG, "demo", "sha", live)
+        .await
+        .unwrap();
+    assert_eq!(report.before.errors, 1);
+    assert_eq!(report.before.new_issues, 1);
+    assert_eq!(report.before.p95_ms, Some(10.0));
+    assert_eq!(report.after.p95_ms, Some(20.0));
+    assert_eq!(report.after.errors, 2);
+    assert_eq!(report.after.regressions, 1);
+    assert_eq!(report.release_errors, 1);
+    assert_eq!(report.release_regressions, 1);
+    let unrelated = deployment_impact(&db, ORG, "demo", "other", live)
+        .await
+        .unwrap();
+    assert_eq!(unrelated.after.regressions, 1);
+    assert_eq!(unrelated.release_regressions, 0);
+    sqlx::query(
+        "UPDATE trace_spans SET start_ns=start_ns-86400000000000,end_ns=end_ns-86400000000000",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let old = deployment_impact(&db, ORG, "demo", "sha", live - Duration::days(1))
+        .await
+        .unwrap();
+    assert_eq!(old.after.traces, 20);
+    assert_eq!(old.after.p95_ms, None);
+    assert_eq!(old.before.p95_ms, None);
+    assert_eq!(old.after.end - old.after.start, Duration::hours(1));
+    assert!(
+        deployment_impact(&db, OrgId(99), "demo", "sha", live)
+            .await
+            .is_err()
+    );
+    assert!(
+        deployment_impact(&db, ORG, "demo", "sha", Utc::now() + Duration::minutes(1))
+            .await
+            .is_err()
+    );
+}

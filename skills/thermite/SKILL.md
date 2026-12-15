@@ -41,6 +41,13 @@ Use `project_stats` for event trends and dropped events over `24h`, `7d` or
 means insufficient samples. Check `list_monitors` for missed or timed-out
 jobs. An empty list gives no evidence that scheduled jobs are healthy.
 
+After a production deployment, match the deployment ID in Oxidt CI's
+`list_deployments`. Pass its `live_at` and the exact SDK `release` tag
+(often the commit SHA) to `deployment_impact` with the project. Compare
+the two equal windows. Only `release_errors` and `release_regressions` count
+outcomes tagged with that release. Check trace volume before interpreting a latency change.
+Timing alone cannot establish that the rollout caused a regression.
+
 ## Investigate traces and prepare a report
 
 For a known trace, use `get_trace`. Otherwise start with `list_failed_traces`

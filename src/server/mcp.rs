@@ -424,6 +424,16 @@ pub struct SaveAgentReportInput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct DeploymentInput {
+    pub organization: Option<String>,
+    pub project: String,
+    /// Exact SDK release tag, usually the deployed commit SHA.
+    pub release: String,
+    /// Production rollout time in RFC 3339, from list_deployments.
+    pub live_at: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct StatsInput {
     /// Organization slug. With multiple organizations, specify this or use org/slug for a project.
     pub organization: Option<String>,
@@ -730,6 +740,34 @@ impl McpTools {
         ));
         let org = org.scope();
         present(stats::for_project(self.db(), org, project, input.window.as_deref()).await)
+    }
+
+    #[tool(
+        description = "Compare project errors, new issues, regressions and trace p95 in equal windows up to one hour before and after a deployment. Only release_errors and release_regressions match the exact SDK release after rollout. A null p95 means fewer than 20 traces or a comparison outside 24 hours. Timing alone does not establish cause."
+    )]
+    pub async fn deployment_impact(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(input): Parameters<DeploymentInput>,
+    ) -> Result<CallToolResult, McpError> {
+        let auth = self.authenticate(&parts).await?;
+        let (org, project) = selected!(project_target(
+            &auth,
+            input.organization.as_deref(),
+            &input.project
+        ));
+        let live_at = chrono::DateTime::parse_from_rfc3339(&input.live_at)
+            .map_err(|_| McpError::invalid_params("Expected an RFC 3339 live_at", None))?;
+        present(
+            releases::deployment_impact(
+                self.db(),
+                org.scope(),
+                project,
+                &input.release,
+                live_at.to_utc(),
+            )
+            .await,
+        )
     }
 
     #[tool(

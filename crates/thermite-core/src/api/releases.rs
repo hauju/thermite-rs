@@ -68,6 +68,97 @@ pub struct Releases {
     pub releases: Vec<ReleaseHealth>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct DeploymentImpact {
+    pub release: String,
+    pub before: ImpactWindow,
+    pub after: ImpactWindow,
+    /// Only errors received after rollout tagged with this exact release.
+    pub release_errors: i64,
+    pub release_regressions: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct ImpactWindow {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
+    pub errors: i64,
+    pub new_issues: i64,
+    pub regressions: i64,
+    pub traces: i64,
+    pub p95_ms: Option<f64>,
+}
+
+/// Use equal observation periods, including when a release just went live.
+/// Trace summaries have no release tag, so latency describes the project.
+pub async fn deployment_impact(
+    db: &PgPool,
+    org: OrgId,
+    slug: &str,
+    release: &str,
+    live_at: DateTime<Utc>,
+) -> AppResult<DeploymentImpact> {
+    let project = org.project(db, slug).await?;
+    let now = Utc::now();
+    let width = (now - live_at).min(chrono::Duration::hours(1));
+    if release.trim().is_empty()
+        || width <= chrono::Duration::zero()
+        || live_at.timestamp_nanos_opt().is_none()
+    {
+        return Err(crate::error::AppError::BadRequest(
+            "Expected a release and a past deployment time".into(),
+        ));
+    }
+    // Older windows disproportionately retain failed traces.
+    let comparable = live_at - width >= now - chrono::Duration::days(1);
+    let window = async |start: DateTime<Utc>, end: DateTime<Utc>| {
+        sqlx::query_as::<_, ImpactWindow>(
+            r#"select $2::timestamptz as start, $3::timestamptz as "end",
+                (select count(*) from events where project_id=$1 and level in ('error','fatal')
+                 and received_at >= $2 and received_at < $3) as errors,
+                (select count(*) from notifications where project_id=$1 and kind='new_issue'
+                 and created_at >= $2 and created_at < $3) as new_issues,
+                (select count(*) from notifications where project_id=$1 and kind='regression'
+                 and created_at >= $2 and created_at < $3) as regressions,
+                count(*) as traces,
+                case when $4 and count(*) >= 20 then percentile_cont(0.95)
+                    within group (order by (end_ns-start_ns)/1000000.0::float8) end as p95_ms
+             from trace_summaries where project_id=$1
+               and start_ns >= extract(epoch from $2)*1000000000
+               and start_ns < extract(epoch from $3)*1000000000"#,
+        )
+        .bind(project)
+        .bind(start)
+        .bind(end)
+        .bind(comparable)
+        .fetch_one(db)
+        .await
+    };
+    let before = window(live_at - width, live_at).await?;
+    let after = window(live_at, live_at + width).await?;
+    let (release_errors, release_regressions) = sqlx::query_as(
+        "select
+           (select count(*) from events where project_id=$1 and level in ('error','fatal')
+            and received_at >= $2 and received_at < $3 and release=$4),
+           (select count(*) from issue_activity a join issues i on i.id=a.issue_id
+            where i.project_id=$1 and a.kind='regression' and a.detail->>'release'=$4
+            and a.created_at >= $2 and a.created_at < $3)",
+    )
+    .bind(project)
+    .bind(live_at)
+    .bind(after.end)
+    .bind(release)
+    .fetch_one(db)
+    .await?;
+    Ok(DeploymentImpact {
+        release: release.to_owned(),
+        before,
+        after,
+        release_errors,
+        release_regressions,
+    })
+}
+
 pub async fn list(
     axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,

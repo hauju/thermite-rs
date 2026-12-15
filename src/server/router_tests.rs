@@ -864,6 +864,7 @@ async fn mcp_advertises_its_tools_over_the_streamable_transport(pool: PgPool) {
         "get_issue",
         "get_event",
         "project_stats",
+        "deployment_impact",
         "list_monitors",
         "get_trace",
         "list_failed_traces",
@@ -1067,6 +1068,19 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
         200
     );
     let session = mcp_handshake(&base, &token, "2025-06-18").await;
+    let (_, _, response) = mcp_call(
+        &base,
+        &token,
+        Some(&session),
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call",
+            "params":{"name":"deployment_impact","arguments":{"project":"crew","release":"v1",
+            "live_at":chrono::Utc::now()-chrono::Duration::minutes(10)}}}),
+    )
+    .await;
+    let impact = &response.unwrap()["result"]["structuredContent"];
+    assert_eq!(impact["release_errors"], 0);
+    assert_eq!(impact["after"]["traces"], 0);
+    assert!(impact["after"]["p95_ms"].is_null());
     for (name, args) in [
         ("list_failed_traces", json!({"project":"crew"})),
         ("get_trace", json!({"project":"crew","trace_id":trace})),
