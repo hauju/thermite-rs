@@ -1,7 +1,5 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
-
 ## Project Overview
 
 Thermite is a self-hosted error tracker that speaks Sentry's wire protocol. Unmodified Sentry SDKs
@@ -15,35 +13,23 @@ and rmcp. Thermite is its own identity provider: sign-in needs no external IdP.
 ## Commands
 
 ```sh
-docker compose up -d          # PostgreSQL + Mailpit          (just init)
+docker compose up -d          # PostgreSQL :5433 + Mailpit    (just init; skip if .env points at a running Postgres)
 just bootstrap                # .env with a fresh SESSION_SECRET
 just serve                    # topcoat dev on :3000, rebuilds on change
 
-just check                    # fmt + clippy + tests, what CI runs
+just check                    # cargo fmt + topcoat fmt (formats inside view!) + clippy + tests
 just prepare                  # regenerate .sqlx after changing app SQL
 just safelist                 # regenerate the oxidt-auth Tailwind safelist after a bump
 ```
 
-`just serve` needs `cargo install topcoat-cli --version 0.12.1 --locked`, and `BASE_URL` in `.env`
-must be `http://localhost:3000`: sign-in checks request origins against it.
+`just serve` needs `cargo install topcoat-cli --version 0.12.1 --locked`. `BASE_URL` in `.env` must
+be the origin the dev server is actually reached at (`.env.example` uses the portless
+`https://thermite-rs.localhost`; plain `just serve` is `http://localhost:3000`): sign-in checks
+request origins against it.
 
-### CI checks (must pass before merge)
-
-```sh
-cargo fmt --all --check
-topcoat fmt --check --rustfmt src                              # formats inside view! too
-cargo clippy --workspace --all-targets -- -D warnings
-cargo machete                                                  # unused dependencies
-cargo test --workspace --exclude thermite                      # library crates
-cargo test -p thermite                                         # the app crate
-```
-
-Tailwind must be pre-compiled for clippy/CI — `asset!` needs the stylesheet to exist:
-
-```sh
-bun install --frozen-lockfile
-bunx @tailwindcss/cli -i tailwind.css -o assets/tailwind.css
-```
+CI runs the same commands as `just check`, plus `cargo machete`, `cargo audit`, a wasm clippy of `thermite-sdk` and the
+`schema` job. Tailwind must be compiled first (`bun install`, `just tw`) — `asset!` needs the
+stylesheet to exist, so clippy fails without it.
 
 ## Architecture
 
@@ -180,11 +166,10 @@ module tree is the URL tree: `web/projects/project_slug.rs` serves `/projects/{s
   take the proof as an argument — a `Reader` for the reads that may serve a visitor, the signed-in
   `LoggedInData` for everything else — so a page cannot call one without deciding first.
 - **Writes are form POSTs** to `#[route(POST "./…")]` handlers that redirect back with a flash
-  (`ctx::done`). `ui::flash_toast` shows it once. Invite creation renders the link directly so
-  the database-backed session never holds its plaintext. No page depends on JavaScript to work. The small
-  scripts in `assets/js/` add conveniences: theme toggle, toasts and copy buttons (`shell.js`),
-  keyboard triage and board refresh (`issues.js`), the section highlight (`issue.js`), the ⌘K
-  palette (`palette.js`, which falls back to a GET form on `/jump`), passkey enrollment.
+  (`ctx::done`); `ui::flash_toast` shows it once. Invite creation renders the link directly so the
+  database-backed session never holds its plaintext. No page depends on JavaScript to work: the
+  scripts in `assets/js/` only add conveniences (the ⌘K palette falls back to a GET form on
+  `/jump`).
 - **State lives in the URL**: the issue board's filters and page, the issue page's `?event=N`.
 - **Assets** are `asset!`-declared and served content-hashed under `/_topcoat/assets/` from the
   bundle next to the binary (`topcoat asset bundle`). The service worker caches only that prefix:
@@ -529,11 +514,11 @@ Three things to preserve:
 
 ### Dashboard
 
-`/dashboard` (active organization’s projects with attention flags — new issues, failing cron monitors, dead-lettered
-alerts — read from `api::overview`, including 24-hour trace and agent run counts), `/projects`, `/projects/{slug}`,
-`/projects/{slug}/settings` (rename, alert routing, component keys, deletion — configuration lives
-here, the projects list only shows what you copy into an SDK), `/issues/{id}`, `/playground`,
-`/settings` (display name, organizations, invitations, API keys, passkeys). The data functions in `src/errors_data.rs` call
+`/dashboard` reads `api::overview` (counters and rollups only) for the active organization's
+projects. Project configuration (rename, alert routing, component keys, deletion) lives on
+`/projects/{slug}/settings`; the projects list only shows what you copy into an SDK. `/settings`
+holds the account: display name, organizations, invitations, API keys and passkeys. The data
+functions in `src/errors_data.rs` call
 `thermite-core` directly rather than round-tripping through `/api/v1`.
 
 **One project can be public.** `THERMITE_DEMO_PROJECT` reserves a slug in `instance` for the public
@@ -628,8 +613,6 @@ routes would — those stay unused, because they also claim `/llms.txt`, `/robot
   headers outside the handlers whose errors they must cover.
 - **Session in axum routes**: the `auth::UserSession` extractor. `UserSession::data()` takes
   ownership, so pass the session by value. Pages use `web::ctx` instead.
-- **Axum route params**: curly braces `"/api/{id}"`, not `"/api/:id"` — colons panic at runtime in
-  Axum 0.8+.
 - **Migrations are immutable once applied**: sqlx records a checksum, so editing an applied file —
   even a comment — fails the next boot. Add a new numbered migration instead.
 - **Dashboard numbers read the `event_counts` rollup**, never `count(*)` over `events`. Counting rows
@@ -697,9 +680,9 @@ database clock authoritative across replicas.
   thermite-core's routers directly. These need `#[sqlx::test(migrations = "../../migrations")]`
   because the migrations live at the workspace root, not beside the crate.
 - **In-crate `#[cfg(test)]` modules** in the app — the app is a binary crate, so `tests/` cannot
-  import it. `src/server/thermite.rs` covers the ingest/read-API auth split and drives a real
-  `sentry` client against a loopback listener; `src/server/router.rs` covers the middleware stack,
-  OAuth and MCP.
+  import it. `src/server/thermite_tests.rs` covers the ingest/read-API auth split and drives a real
+  `sentry` client against a loopback listener; `src/server/router_tests.rs` covers the middleware
+  stack, OAuth and MCP.
 - Hand-built requests to `/mcp` need a `Host` header (rmcp's DNS-rebinding check) and, on
   `2026-07-28`, `Mcp-Method` / `Mcp-Name`.
 
@@ -715,8 +698,9 @@ database clock authoritative across replicas.
   `/ready` instead. Do not merge the pools or "simplify" the two probes into one.
 - **Mailpit**: local SMTP. SMTP 1028, web UI 8028.
 
-Both are published on `127.0.0.1` at offset host ports so the stack coexists with other projects'
-Postgres/Mailpit containers and a default-credential dev database is never exposed to the network.
+Both are `compose.yaml`'s, published on `127.0.0.1` at offset host ports so the stack coexists with
+other projects' Postgres/Mailpit containers and a default-credential dev database is never exposed
+to the network.
 
 ### Docker
 
@@ -741,8 +725,8 @@ bytes), and one way to sign in — `THERMITE_ADMIN_EMAIL` + `THERMITE_ADMIN_PASS
 for emailed codes. SMTP (`SMTP_HOST` + `SMTP_PORT` + `SMTP_FROM`, optional `SMTP_USER` /
 `SMTP_PASSWORD` / `SMTP_SECURITY`) is otherwise optional. Then optional
 `THERMITE_MAX_ENVELOPE_BYTES` / `THERMITE_RATE_LIMIT_PER_MINUTE`, optional `THERMITE_DSN` +
-`THERMITE_RELEASE` + `ENVIRONMENT` for self-reporting (see "Self-reporting" below), optional
-`THERMITE_SITE` / `THERMITE_SITE_URL` for marketing pages, `THERMITE_DEMO_PROJECT` for the
+`THERMITE_RELEASE` + `ENVIRONMENT` for self-reporting (see "Self-reporting"), optional
+`THERMITE_SITE` / `THERMITE_SITE_URL` for the marketing pages (see "Dashboard"), `THERMITE_DEMO_PROJECT` for the
 read-only public project in org 1,
 `THERMITE_ALLOWED_EMAILS` / `THERMITE_ALLOWED_EMAIL_DOMAINS` for independent registration,
 `THERMITE_ALERT_EMAIL` / `THERMITE_ALERT_WEBHOOK` for org 1 defaults, and
@@ -786,16 +770,10 @@ binaries are never the only copy.
 
 ### Removed
 
-**Polar billing is gone.** It was inert — no `POLAR_*` value in any environment, no checkout or
-pricing route, and its single `require_active` gate protected `premium_ping`, a demo endpoint
-returning "pong — premium access confirmed". Removed as the focused change this section previously
-called for, against a green suite.
-
-`models::subscription::SubscriptionInfo` and the `users.subscription` JSONB column stay: the column
-exists in deployed databases behind a migration, and `src/server/user.rs` keeps a `#[sqlx::test]`
-asserting the JSONB → `Json<SubscriptionInfo>` round-trip, which is easy to get wrong. Nothing
-writes it now — wiring billing back means adding a writer, not a schema change.
-`templates/dx-saas-template` still carries the reference wiring.
+**Polar billing is gone** (it was inert). `models::subscription::SubscriptionInfo` and the
+`users.subscription` JSONB column stay: the column exists in deployed databases behind a migration,
+and `src/server/user.rs` keeps a `#[sqlx::test]` asserting the JSONB → `Json<SubscriptionInfo>`
+round-trip, which is easy to get wrong. Nothing writes it now.
 
 **The pricing page is gone.** The hosted tiers were never enforced and there are no published
 prices or checkout. `/pricing` returns the usual `404` even with `THERMITE_SITE_URL` set.
