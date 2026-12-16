@@ -102,6 +102,9 @@ imported — put `Sentry.init()` in its own `instrument.ts` and import that firs
 halfway down `index.ts` silently loses most auto-instrumentation.
 </Warning>
 
+A minified build reports minified stack traces. Upload its [source maps](/docs/guides/source-maps)
+to get file names, functions and source lines back.
+
 ## Rust
 
 Rust is the one language with a first-party SDK, because the Sentry Rust client is seventeen

@@ -4,6 +4,7 @@ use sqlx::PgPool;
 
 use crate::config::Config;
 use crate::ingest::ratelimit::RateLimiter;
+use crate::sourcemaps::Cache;
 
 #[derive(Clone)]
 pub struct ThermiteState(Arc<Inner>);
@@ -14,6 +15,7 @@ pub struct Inner {
     pub rate_limiter: RateLimiter,
     // Trace traffic must never consume the error budget.
     pub(crate) trace_limiter: RateLimiter,
+    pub(crate) source_maps: Cache,
 }
 
 impl ThermiteState {
@@ -24,6 +26,7 @@ impl ThermiteState {
             trace_limiter: RateLimiter::new(config.rate_limit_per_minute),
             config,
             rate_limiter,
+            source_maps: Cache::default(),
         }))
     }
 }

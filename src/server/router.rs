@@ -210,6 +210,8 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
         ))
         // The read and triage API, behind the same API auth as the rest of the application.
         .merge(server::thermite::api_router(app_state.clone()))
+        // Source map uploads from `sentry-cli` and the bundler plugins, at Sentry's own paths.
+        .merge(server::thermite::source_map_router(app_state.clone()))
         // PWA manifest, service worker, and app icons (see src/server/pwa).
         .merge(server::pwa::pwa_router())
         // GET /og.png — the share card; the demo instance serves its own (see src/server/og).

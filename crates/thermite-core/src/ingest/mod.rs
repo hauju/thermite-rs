@@ -32,6 +32,7 @@ use crate::auth;
 use crate::error::{AppError, AppResult};
 use crate::monitors;
 use crate::protocol::{client_report, compression, envelope, scrub};
+use crate::sourcemaps;
 use crate::state::ThermiteState;
 
 pub fn routes(state: ThermiteState) -> Router<ThermiteState> {
@@ -259,6 +260,7 @@ async fn digest_event(
 
     // Scrub before digest so a credential in the payload is never written at all.
     scrub::scrub(&mut payload, &state.config.scrub_fields);
+    sourcemaps::symbolicate(state, project.id, &mut payload).await;
 
     let digested = digest::digest(
         &state.db,
@@ -316,6 +318,7 @@ async fn store_endpoint(
     };
 
     scrub::scrub(&mut payload, &state.config.scrub_fields);
+    sourcemaps::symbolicate(&state, project.id, &mut payload).await;
 
     let digested = digest::digest(
         &state.db,

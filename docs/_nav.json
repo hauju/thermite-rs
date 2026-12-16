@@ -15,6 +15,7 @@
       "tab": "Documentation",
       "pages": [
         "guides/sdks",
+        "guides/source-maps",
         "guides/mcp",
         "guides/managed-agents",
         "guides/cron",

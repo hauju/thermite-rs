@@ -649,3 +649,60 @@ async fn thermite_sdk_reports_release_health(pool: PgPool) {
     assert_eq!(sessions, 1, "the session should reach the rollup once");
     assert_eq!(errored, 1, "the session captured an error before ending");
 }
+
+/// The source map endpoints sit outside `/api/v1` and take the organization from the path, so they
+/// do not inherit the checks above by being next to them.
+#[sqlx::test]
+async fn source_map_uploads_need_a_key_for_the_organization_in_the_path(pool: PgPool) {
+    let db = Database::from_pool(pool.clone());
+    create_project(&pool, "shop").await;
+    let member = seed_user(&db, "member").await;
+    let key = seed_api_key(&db, member).await;
+    let base = serve(pool.clone()).await;
+
+    let options = |org: &str, key: Option<&str>| {
+        let url = format!("{base}/api/0/organizations/{org}/chunk-upload/");
+        let request = reqwest::Client::new().get(url);
+        match key {
+            Some(key) => request.bearer_auth(key),
+            None => request,
+        }
+        .send()
+    };
+    assert_eq!(options("instance", None).await.unwrap().status(), 401);
+    assert_eq!(
+        options("instance", Some("oat_wrong"))
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    // The key was minted for `instance`, so it opens neither a stranger's organization nor the
+    // member's own personal one.
+    let personal: String =
+        sqlx::query_scalar("select slug from organizations where personal_for = $1")
+            .bind(member)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    for org in ["stranger", &personal] {
+        assert_eq!(options(org, Some(&key)).await.unwrap().status(), 400);
+    }
+    let allowed = options("instance", Some(&key)).await.unwrap();
+    assert_eq!(allowed.status(), 200);
+
+    // Past 2 MB, axum's default limit, through every layer the binary has.
+    let mut body =
+        b"--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"c\"\r\n\r\n".to_vec();
+    body.resize(body.len() + 5 * 1024 * 1024, 7);
+    body.extend(b"\r\n--x--\r\n");
+    let uploaded = reqwest::Client::new()
+        .post(format!("{base}/api/0/organizations/instance/chunk-upload/"))
+        .bearer_auth(&key)
+        .header("Content-Type", "multipart/form-data; boundary=x")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(uploaded.status(), 200);
+}

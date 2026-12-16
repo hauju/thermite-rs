@@ -37,7 +37,7 @@ Auth (sign-in, sessions, passkeys, login page), crypto and smtp are shared
 identity provider, so self-hosting needs no identity provider and no SMTP: set
 `THERMITE_ADMIN_EMAIL` and `THERMITE_ADMIN_PASSWORD` and sign in.
 
-`thermite-core` knows nothing about sessions, OAuth or rendering. It exposes two routers and the
+`thermite-core` knows nothing about sessions, OAuth or rendering. It exposes three routers and the
 application decides how they are exposed:
 
 - **Ingest** authenticates with a DSN public key and must stay reachable by anything on the
@@ -45,6 +45,7 @@ application decides how they are exposed:
 - **The read and triage API** ships *unauthenticated* from the crate; the app wraps it in the same
   `oat_` API key check as everything else. Inverting that would drag sessions and
   OAuth into the ingest crate.
+- **Source map uploads** ship the same way, at the paths Sentry's own build tools call.
 
 ## Stack
 
@@ -117,6 +118,9 @@ none.
 Success is `200` with `{"id": "<32-hex event id>"}`. A bad key is `401` with `X-Sentry-Error` (SDKs
 treat 401 as fatal and stop retrying, and surface that header in their debug logs). Over quota is
 `429` with `Retry-After` and `X-Sentry-Rate-Limits`.
+
+JavaScript source maps upload with the unmodified `sentry-cli` or Sentry bundler plugins; see
+[Source maps](https://thermite.rs/docs/guides/source-maps).
 
 ## Read API
 

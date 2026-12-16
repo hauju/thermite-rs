@@ -51,7 +51,7 @@ the shared `ferriskey_login_page` widget reopens just the terms step on the same
 OAuth consent and web pages both require `UserSession::data()` to succeed. Sign-in emails use the
 login locale (English or German) and share the alert email layout in `src/server/email.rs`.
 
-**`thermite-core` knows nothing about sessions, OAuth or rendering.** It exposes two routers and the
+**`thermite-core` knows nothing about sessions, OAuth or rendering.** It exposes three routers and the
 application decides how each is exposed:
 
 - `ingest_routes` — authenticates with a DSN public key and must stay reachable by anything on the
@@ -59,6 +59,7 @@ application decides how each is exposed:
 - `api_routes` — ships **unauthenticated** from the crate. `src/server/thermite.rs` wraps it in the
   same `ApiAuth` check as the rest of the app. Inverting this would drag sessions and OAuth into the
   ingest crate.
+- `source_map_routes` — the same arrangement for source map uploads (see "Source maps").
 
 Everything that reads issues — the REST API, the MCP tools, the dashboard pages — calls the same
 functions in `thermite_core::api::*`. There is no second implementation to drift.
@@ -289,6 +290,38 @@ from the key — v1 split one bug across every route that could trigger it.
 together. Two upstream deficiencies are fixed and marked in comments: the `duration` pattern matched
 a single digit before `s` (so `30s` and `45s` grouped apart), and the `ip` alternatives only partially
 consumed compressed IPv6. Do not "restore fidelity" to upstream there.
+
+### Source maps
+
+`thermite_core::sourcemaps` rewrites minified JavaScript frames to original source **at ingest**,
+after scrubbing and before `digest()`, so the culprit and every reader see source and none of them
+knows maps exist. Builds upload with the unmodified `sentry-cli` or bundler plugins to Sentry's own
+paths (`/api/0/organizations/{org}/chunk-upload/` and `…/artifactbundle/assemble/`), behind the same
+`ApiAuth` as `/api/v1`, with the organization taken from the path. `docs/guides/source-maps.mdx` is
+the user guide.
+
+Six things to preserve:
+
+- **Never parse uploaded JavaScript in this process.** Sentry's `symbolic-sourcemapcache` finds
+  function names that way, and 1 KB of `((((` overflows its stack, which aborts the server instead of
+  failing the upload. `map.rs` infers names from text around map tokens instead, and keeps the
+  minified name when unsure: minifiers reuse a letter in every scope, and a wrong name reaches the
+  culprit.
+- **An event is never lost over its maps.** Every failure stores the frame as it was sent. The work
+  that can panic runs on another thread and is given positions, not the payload.
+- **Debug IDs are the only match**, scoped to the project: they are public in every bundle, so a
+  lookup across projects would hand out someone's source.
+- **Uploading creates no `releases` row.** That order means "first reported", and fix verdicts and
+  resolve-in-next-release compare against it; a build that never shipped would settle both.
+- **Memory is bounded by estimated decoded size** (`decoded_size`), per map and per event, never by
+  file size: a 90 KB map can decode to 200 MB. Events resolve one at a time, and one that waits too
+  long is stored minified.
+- **Maps are retained by use, not upload date** (`last_used_at`, moved at most daily), because a
+  release live for a year still needs its map. A per-project cap evicts the least recently needed.
+
+The fixtures in `crates/thermite-core/tests/fixtures/source_maps` are recordings of the real tools.
+Keep `release_files` in the advertised `accept` list: `sentry-cli` 2 abandons chunked uploads
+without it, although it never uses the method.
 
 ### Triage and agents
 
@@ -636,8 +669,8 @@ routes would — those stay unused, because they also claim `/llms.txt`, `/robot
 
 `thermite_core::retention` drops events by age *and* a per-project cap, whichever bites first; the
 sweep also ages out all four rollups (`event_counts`, `issue_tags`, `session_counts`,
-`ingest_outcomes`). The sweeper is spawned hourly by `router::spawn_background`. Four properties to preserve
-when editing:
+`ingest_outcomes`), source maps nothing has needed lately, and unfinished uploads. The sweeper is
+spawned hourly by `router::spawn_background`. Four properties to preserve when editing:
 
 - **Age keys on `received_at`, never `timestamp`.** `timestamp` is client-supplied, so keying on it
   lets an SDK evict its own events by sending 1971 or make them immortal by sending 2099.

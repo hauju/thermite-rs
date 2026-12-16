@@ -1,0 +1,133 @@
+---
+title: Source maps
+description: Upload a JavaScript build's source maps with Sentry's own tools, and minified stack traces arrive as your source
+sidebarTitle: Source maps
+---
+
+## What it changes
+
+A browser reports a crash where it happened, which is in the minified bundle:
+
+```
+index-C19YTTB7.js:15:30883 in pv
+```
+
+With the build's source map uploaded, the same event is stored as:
+
+```
+src/cart.ts:4 in applyDiscount
+    throw new TypeError("Cannot apply discount " + code);
+```
+
+The dashboard, the REST API and the MCP tools all show the resolved stack, so an agent triaging the
+issue reads your source too.
+
+<Warning>
+**Upload before you deploy.** Maps are applied as an event arrives. An event that came in before its
+map stays minified; the next one is resolved, and joins the same issue.
+</Warning>
+
+## Get a key
+
+Create an API key in **Settings** and store it as a secret in your CI. Any member's key works, for
+the organizations it was created in.
+
+You also need two names from your project's address, `/projects/<project>`, and the organization
+switcher: the **organization** slug and the **project** slug.
+
+## Vite, webpack, Rollup, esbuild
+
+Use Sentry's bundler plugin with `url` pointing at Thermite:
+
+```bash
+bun add -d @sentry/vite-plugin
+```
+
+```ts
+// vite.config.ts
+import { sentryVitePlugin } from "@sentry/vite-plugin";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [
+    // After your other plugins.
+    sentryVitePlugin({
+      url: "https://thermite.example.com",
+      org: "my-team",
+      project: "my-app",
+      authToken: process.env.THERMITE_API_KEY,
+      telemetry: false,
+      // Thermite learns about releases from the events themselves.
+      release: { create: false, finalize: false },
+    }),
+  ],
+});
+```
+
+Leave the bundler's own source map setting alone. The plugin (version 11) then creates the maps,
+uploads them and removes them from the build, so they never reach your web server, where anyone could
+read your source from them. If you do turn maps on yourself, add `sourcemaps: { delete: true }`.
+
+The options are the same for `@sentry/webpack-plugin`, `@sentry/rollup-plugin` and
+`@sentry/esbuild-plugin`.
+
+## Any other build
+
+`sentry-cli` does the same in two steps, on the finished build:
+
+```bash
+export SENTRY_URL=https://thermite.example.com
+export SENTRY_AUTH_TOKEN=<your API key>
+
+sentry-cli sourcemaps inject ./dist
+sentry-cli sourcemaps upload --org my-team --project my-app ./dist
+```
+
+`inject` changes the JavaScript files, so deploy the directory **after** it has run, and leave the
+`.map` files out.
+
+## How an error finds its map
+
+By **debug ID**. The plugin, or `inject`, writes the same ID into a bundle and its map, and the SDK
+sends the bundle's ID along with the error. Release names and URLs play no part, so a cached bundle
+from last week still resolves against last week's map.
+
+This needs a Sentry JavaScript SDK from 7.47 on. An upload without debug IDs is refused with a
+message saying so.
+
+## Limits
+
+| | |
+|---|---|
+| One file | 32 MB, uncompressed |
+| One upload | 128 MB; split larger builds into several |
+| Kept per project | 512 MB, compressed; beyond it the maps unused for longest are dropped |
+| Kept for | `THERMITE_RETENTION_DAYS` after the last event that needed it |
+
+Behind a reverse proxy, allow request bodies of at least 9 MB (`client_max_body_size` in nginx).
+
+React Native (Hermes) maps are not supported.
+
+## When a stack stays minified
+
+- **The event is older than the upload.** Trigger the error again.
+- **The deployed files are not the ones that were uploaded.** Building twice gives two sets of IDs:
+  upload from the same build you deploy.
+- **The map is very large.** One event resolves against about 128 MB of decoded maps, starting from
+  the frame that crashed.
+
+## When something looks off
+
+- **A function keeps its minified name.** Files and lines come from the map and are exact. Function
+  names have to be inferred, and one that cannot be is left as the browser sent it.
+- **A repository link is missing folders.** In a monorepo, bundlers write paths relative to the
+  package, so `apps/web/src/cart.ts` arrives as `src/cart.ts`. Rollup and Vite can add the prefix with
+  `output.sourcemapPathTransform`.
+- **The frame's `data.minified`** in the stored event shows where a resolved frame came from, if a
+  line looks wrong.
+
+<Note>
+Uploaded maps contain your source, and the lines around a crash are stored with the event. Everyone
+who can read the project's issues can read those lines, including visitors of a project made public
+with `THERMITE_DEMO_PROJECT`.
+</Note>

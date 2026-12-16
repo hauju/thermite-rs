@@ -106,6 +106,13 @@ pub fn api_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(require_api_auth))
 }
 
+/// The source map uploads a JavaScript build makes, behind the same authentication. Open to every
+/// member, as maps are data about a deploy rather than project configuration.
+pub fn source_map_router(state: AppState) -> Router {
+    thermite_core::source_map_routes(state.thermite.clone())
+        .layer(axum::middleware::from_fn(require_api_auth))
+}
+
 #[derive(serde::Deserialize)]
 struct Target {
     organization: Option<String>,
@@ -118,12 +125,17 @@ struct Target {
 async fn require_api_auth(
     auth: ApiAuth,
     path: axum::extract::MatchedPath,
+    params: axum::extract::RawPathParams,
     axum::extract::Query(target): axum::extract::Query<Target>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
+    // Sentry's own API names the organization in the path, ours in the query.
+    let named = params
+        .iter()
+        .find_map(|(name, value)| (name == "organization").then_some(value));
     let org = auth
-        .act_in(target.organization.as_deref())
+        .act_in(named.or(target.organization.as_deref()))
         .map_err(AppError::Validation)?;
     if path.as_str().starts_with("/api/v1/projects")
         && !request.method().is_safe()

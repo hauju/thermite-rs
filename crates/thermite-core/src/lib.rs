@@ -14,6 +14,7 @@ pub mod ingest;
 pub mod monitors;
 pub mod protocol;
 pub mod retention;
+pub mod sourcemaps;
 pub mod state;
 
 pub use config::Config;
@@ -37,4 +38,11 @@ pub fn ingest_routes(state: ThermiteState) -> Router {
 /// [`api::OrgId`] as an Axum extension.
 pub fn api_routes(state: ThermiteState) -> Router {
     api::routes().with_state(state)
+}
+
+/// The source map upload endpoints `sentry-cli` and the Sentry bundler plugins call,
+/// **unauthenticated**. Like [`api_routes`], the application authenticates each request and
+/// supplies the [`api::OrgId`], here from the `{organization}` in the path.
+pub fn source_map_routes(state: ThermiteState) -> Router {
+    sourcemaps::upload::routes().with_state(state)
 }

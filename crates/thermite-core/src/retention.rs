@@ -19,6 +19,10 @@
 //! retention never actually bounds disk; and the tag rollup carries user identifiers, which
 //! `THERMITE_RETENTION_DAYS` must genuinely erase for the setting to mean what it says.
 //!
+//! Source maps are kept by *use* rather than by age: one that no event has needed for the age policy
+//! is dropped, however recently or long ago it was uploaded. Their size is capped per project at
+//! upload (`crate::sourcemaps::upload`).
+//!
 //! An issue whose events have all been evicted simply has no latest event; the API returns
 //! `latest_event: null` rather than failing.
 //!
@@ -101,6 +105,8 @@ pub struct Swept {
     pub count_buckets: u64,
     pub session_buckets: u64,
     pub outcome_buckets: u64,
+    pub source_maps: u64,
+    pub upload_chunks: u64,
 }
 
 impl Swept {
@@ -113,6 +119,8 @@ impl Swept {
             + self.count_buckets
             + self.session_buckets
             + self.outcome_buckets
+            + self.source_maps
+            + self.upload_chunks
     }
 }
 
@@ -146,7 +154,9 @@ pub async fn sweep(db: &PgPool, policy: &Policy) -> AppResult<Swept> {
         swept.count_buckets += sweep_count_buckets(db, cutoff, policy.batch).await?;
         swept.session_buckets += sweep_session_buckets(db, cutoff, policy.batch).await?;
         swept.outcome_buckets += sweep_outcome_buckets(db, cutoff, policy.batch).await?;
+        swept.source_maps += sweep_source_maps(db, cutoff).await?;
     }
+    swept.upload_chunks += sweep_upload_chunks(db).await?;
 
     if !policy.disabled() {
         swept.notifications += sweep_notifications(db, policy.batch).await?;
@@ -323,6 +333,64 @@ async fn sweep_outcome_buckets(db: &PgPool, cutoff: DateTime<Utc>, batch: i64) -
     }
 }
 
+/// Rows per statement for the two tables below. Far under the configured batch because each row is
+/// a file: up to 8 MB for a chunk.
+const FILE_BATCH: i64 = 100;
+
+/// Drops source maps neither uploaded nor needed by an event since the cutoff.
+async fn sweep_source_maps(db: &PgPool, cutoff: DateTime<Utc>) -> AppResult<u64> {
+    let mut deleted = 0;
+
+    loop {
+        let affected = sqlx::query(
+            "delete from source_maps
+              where (project_id, debug_id) in (
+                    select project_id, debug_id from source_maps
+                     where greatest(uploaded_at, last_used_at) < $1
+                     limit $2
+              )",
+        )
+        .bind(cutoff)
+        .bind(FILE_BATCH)
+        .execute(db)
+        .await?
+        .rows_affected();
+
+        deleted += affected;
+
+        if affected < FILE_BATCH as u64 {
+            return Ok(deleted);
+        }
+    }
+}
+
+/// Drops the chunks of uploads that were never finished. Not subject to the policy: they are of no
+/// use to anyone an hour later.
+async fn sweep_upload_chunks(db: &PgPool) -> AppResult<u64> {
+    let mut deleted = 0;
+
+    loop {
+        let affected = sqlx::query(
+            "delete from upload_chunks
+              where (org_id, sha1) in (
+                    select org_id, sha1 from upload_chunks
+                     where created_at < now() - interval '1 hour'
+                     limit $1
+              )",
+        )
+        .bind(FILE_BATCH)
+        .execute(db)
+        .await?
+        .rows_affected();
+
+        deleted += affected;
+
+        if affected < FILE_BATCH as u64 {
+            return Ok(deleted);
+        }
+    }
+}
+
 /// Deletes one project's events received before `cutoff`.
 async fn delete_older_than(
     db: &PgPool,
@@ -462,6 +530,7 @@ pub fn spawn(db: PgPool, policy: Policy, every: Duration) {
                     notifications = swept.notifications,
                     tag_values = swept.tag_values,
                     count_buckets = swept.count_buckets,
+                    source_maps = swept.source_maps,
                     "retention sweep complete"
                 ),
                 Ok(_) => tracing::debug!("retention sweep: nothing to drop"),
