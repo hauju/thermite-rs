@@ -148,6 +148,56 @@ async fn filters_issues_by_status_and_title(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn search_covers_the_culprit_and_the_message_past_the_title(db: PgPool) {
+    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+
+    // The title is cut at 200 characters, so the end of this message exists only in full.
+    let long = format!("{} Upstream_Refused 100%", "x".repeat(250));
+    let mut checkout = error_event("11111111111111111111111111111111", "LongError", &long);
+    checkout["exception"]["values"][0]["stacktrace"]["frames"][1]["filename"] =
+        json!("Checkout_Cart.rs");
+    ingest(&db, project_id, checkout).await;
+    // No stack trace, so no culprit: a null column must not hide the issue from a title match.
+    ingest(
+        &db,
+        project_id,
+        json!({
+            "event_id": "22222222222222222222222222222222",
+            "timestamp": hours_ago(1),
+            "level": "error",
+            "exception": { "values": [{ "type": "BareError", "value": "upstreamXrefused" }] }
+        }),
+    )
+    .await;
+
+    for (query, expected) in [
+        ("checkout_cart", vec!["LongError"]),
+        ("in%20HANDLE", vec!["LongError"]),
+        // `_` and `%` mean themselves, so neither reaches the other issue.
+        ("upstream_refused", vec!["LongError"]),
+        ("100%25", vec!["LongError"]),
+        ("%25", vec!["LongError"]),
+        ("bareerror", vec!["BareError"]),
+        ("settings.rs", vec![]),
+    ] {
+        let response = send(
+            state(db.clone()),
+            get(&format!("/api/v1/projects/demo/issues?q={query}")),
+        )
+        .await;
+        assert_status(&response, StatusCode::OK);
+        let body = body_json(response).await;
+        let found: Vec<&str> = body
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|issue| issue["title"].as_str().unwrap().split(':').next().unwrap())
+            .collect();
+        assert_eq!(found, expected, "failed for {query}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn rejects_an_unknown_status_and_an_unknown_project(db: PgPool) {
     create_project(&db, "demo", PUBLIC_KEY).await;
 

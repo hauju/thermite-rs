@@ -194,7 +194,7 @@ from someone who knows the system is worth more than another pass over the stack
 | `create_project` | Creates a project and returns its DSN |
 | `setup_project` | Creates the project or returns the existing one, with the env var and SDK init code per language — safe to re-run |
 | `verify_setup` | `waiting` until the project's first event, then `receiving` |
-| `list_issues` | Issues in a project; `sort=events` / `sort=users`, filter by `environment` or `tag=key:value` |
+| `list_issues` | Issues in a project; `sort=events` / `sort=users`, filter by `environment` or `tag=key:value`, search title, culprit and message with `query` |
 | `get_issue` | One issue in full: stack frames with source context, breadcrumbs, contexts, prior analyses |
 | `get_event` | One event by the id the SDK assigned it — the id that appears in your logs |
 | `project_stats` | Error rate over time, unresolved, new and regressed counts |

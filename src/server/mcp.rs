@@ -334,7 +334,7 @@ pub struct ListIssues {
     /// `unresolved`, `resolved` or `ignored`. Omit for all.
     #[serde(default)]
     pub status: Option<String>,
-    /// Case-insensitive substring match on the issue title.
+    /// Case-insensitive substring match on the issue title, culprit or exception message.
     #[serde(default)]
     pub query: Option<String>,
     /// Only issues with events in this environment, e.g. `production`.

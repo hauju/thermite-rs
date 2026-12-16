@@ -101,7 +101,7 @@ pub struct IssueQuery {
     pub project: String,
     /// `None` for every status.
     pub status: Option<String>,
-    /// Case-insensitive substring of the title.
+    /// Case-insensitive substring of the title, culprit or exception message.
     pub query: Option<String>,
     pub environment: Option<String>,
     pub component: Option<String>,

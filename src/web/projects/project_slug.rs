@@ -623,7 +623,7 @@ async fn filter_bar(
                     type="search"
                     name="q"
                     placeholder="Search issues…"
-                    aria-label="Search issue titles"
+                    aria-label="Search issues by title, location or message"
                     value=(filters.q())
                 >
             </label>

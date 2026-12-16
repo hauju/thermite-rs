@@ -18,7 +18,7 @@ const STATUSES: [&str; 3] = ["unresolved", "resolved", "ignored"];
 #[derive(Debug, Deserialize)]
 pub struct IssueListQuery {
     status: Option<String>,
-    /// Case-insensitive substring match on the issue title.
+    /// Case-insensitive substring match on the issue title, culprit or exception message.
     q: Option<String>,
     /// Only issues that have events in this environment.
     environment: Option<String>,
@@ -285,7 +285,11 @@ pub async fn for_project(
            from issues i
           where i.project_id = $1
             and ($2::text is null or i.status = $2)
-            and ($3::text is null or i.title ilike '%' || $3 || '%')
+            -- strpos rather than ilike: `_` and `%` are ordinary characters in code and in errors.
+            and ($3::text is null
+                 or strpos(lower(i.title), lower($3)) > 0
+                 or strpos(lower(i.culprit), lower($3)) > 0
+                 or strpos(lower(i.exception_value), lower($3)) > 0)
             and ($4::text is null or exists (select 1 from issue_tags t
                  where t.issue_id = i.id and t.key = $4 and t.value = $5))
             and ($6::text is null or exists (select 1 from issue_tags t
