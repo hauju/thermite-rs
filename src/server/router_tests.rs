@@ -1,6 +1,6 @@
 use super::*;
 use crate::server::db::Database;
-use crate::server::test_support::test_state;
+use crate::server::test_support::{serve_until_closed, standalone_pool, test_state};
 use sqlx::PgPool;
 
 /// Serve the real router on a loopback port and return its base URL.
@@ -30,21 +30,10 @@ async fn serve_with_state(
     base: Router,
     adjust: impl FnOnce(&mut AppState),
 ) -> String {
-    let mut state = test_state(Database::from_pool(pool));
+    let mut state = test_state(Database::from_pool(pool.clone()));
     adjust(&mut state);
     let router = build(base, state).await;
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .unwrap();
-    });
-    format!("http://{addr}")
+    serve_until_closed(router, &pool).await
 }
 
 fn client() -> reqwest::Client {
@@ -449,8 +438,12 @@ fn png_size(png: &[u8]) -> (u32, u32) {
 /// that flips, and only load balancers should act on it.
 #[sqlx::test]
 async fn liveness_survives_a_dead_database_but_readiness_does_not(pool: PgPool) {
-    let base = serve(pool.clone()).await;
-    pool.close().await;
+    let database = standalone_pool(&pool).await;
+    let base = serve_with_state(pool, Router::new(), |state| {
+        state.db = Database::from_pool(database.clone());
+    })
+    .await;
+    database.close().await;
 
     let res = client().get(format!("{base}/health")).send().await.unwrap();
     assert_eq!(
@@ -1457,6 +1450,8 @@ fn with_admin_credential(state: &mut AppState, email: &str, password: &str) {
 /// Only this test installs global state, since the Topcoat pages read it directly.
 #[sqlx::test(migrations = false)]
 async fn hosted_login_resumes_terms_before_oauth_consent(pool: PgPool) {
+    // The global state is never dropped, so it must not hold shared test connections.
+    let pool = standalone_pool(&pool).await;
     sqlx::migrate!().run_to(31, &pool).await.unwrap();
     let pages = Router::new()
         .route(

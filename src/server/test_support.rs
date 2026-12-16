@@ -83,6 +83,36 @@ pub fn test_state(db: Database) -> AppState {
     }
 }
 
+/// Serve `router` on a loopback port, as `main` does, until `pool` closes. Returns the base URL.
+///
+/// `#[sqlx::test]` closes the pool when a test ends, then needs a connection to drop the
+/// database. A server still running would keep the test's share of the connection budget.
+pub async fn serve_until_closed(router: axum::Router, pool: &sqlx::PgPool) -> String {
+    let closed = pool.close_event();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(closed)
+        .await
+        .unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// A pool on the same database that draws nothing from sqlx's shared test budget. For tests whose
+/// pool outlives them or closes early. The caller must close it, or the database cannot be dropped.
+pub async fn standalone_pool(pool: &sqlx::PgPool) -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
 /// Create an API key for `user_id` and return the bearer token.
 ///
 /// The read API and the MCP tools share this credential, so tests exercise the same path a real

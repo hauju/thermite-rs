@@ -64,7 +64,8 @@ async fn main() {
     // same session the auth routes write.
     let pages = axum::Router::new()
         .fallback_service(topcoat::router::tower::TowerService::new(web::router()));
-    let router = server::router::build(pages, app_state).await;
+    let router = server::router::build(pages, app_state.clone()).await;
+    server::router::spawn_background(&app_state);
 
     let address = listen_address();
 

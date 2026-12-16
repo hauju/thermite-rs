@@ -64,19 +64,12 @@ async fn local_session(
     Ok(response)
 }
 
-/// Mount the application's routes and middleware onto `base`.
+/// Start the periodic loops. Call once, after [`build`] has migrated the session store.
 ///
-/// `main` passes the Topcoat pages as `base`. Tests pass `Router::new()` or a stand-in, which
-/// exercises everything except the pages themselves — those need the hashed asset bundle on
-/// disk next to the binary, and are not what these tests are about.
-pub async fn build(base: Router, app_state: AppState) -> Router {
-    // PostgreSQL session store (reuses the application connection pool).
-    let session_store = PostgresStore::new(app_state.db.pool.clone());
-    session_store
-        .migrate()
-        .await
-        .expect("Failed to migrate session store");
-
+/// Apart from `build` because the loops hold the pool for the life of the process. A test that
+/// started them would still hold its share of sqlx's 20 test connections while waiting for one
+/// more to drop its database, and enough tests doing that at once stall each other.
+pub fn spawn_background(app_state: &AppState) {
     // Drop elapsed rate-limit windows periodically (see server::rate_limit).
     server::rate_limit::spawn_sweeper(app_state.db.background_pool.clone());
 
@@ -104,10 +97,23 @@ pub async fn build(base: Router, app_state: AppState) -> Router {
 
     // Prune expired sessions hourly so the table doesn't grow unbounded.
     tokio::task::spawn(
-        session_store
-            .clone()
+        PostgresStore::new(app_state.db.pool.clone())
             .continuously_delete_expired(tokio::time::Duration::from_secs(60 * 60)),
     );
+}
+
+/// Mount the application's routes and middleware onto `base`.
+///
+/// `main` passes the Topcoat pages as `base`. Tests pass `Router::new()` or a stand-in, which
+/// exercises everything except the pages themselves — those need the hashed asset bundle on
+/// disk next to the binary, and are not what these tests are about.
+pub async fn build(base: Router, app_state: AppState) -> Router {
+    // PostgreSQL session store (reuses the application connection pool).
+    let session_store = PostgresStore::new(app_state.db.pool.clone());
+    session_store
+        .migrate()
+        .await
+        .expect("Failed to migrate session store");
 
     // Lax rather than tower-sessions' default Strict: claude.ai opens the
     // OAuth consent page by a top-level cross-site navigation, and Strict

@@ -636,7 +636,7 @@ routes would — those stay unused, because they also claim `/llms.txt`, `/robot
 
 `thermite_core::retention` drops events by age *and* a per-project cap, whichever bites first; the
 sweep also ages out all four rollups (`event_counts`, `issue_tags`, `session_counts`,
-`ingest_outcomes`). The sweeper is spawned hourly in `router::build`. Four properties to preserve
+`ingest_outcomes`). The sweeper is spawned hourly by `router::spawn_background`. Four properties to preserve
 when editing:
 
 - **Age keys on `received_at`, never `timestamp`.** `timestamp` is client-supplied, so keying on it
