@@ -279,6 +279,25 @@ Four things to preserve:
 What OTel gives up is stack frames: `exception.stacktrace` is one language-specific string with no
 structure to recover, so it is kept verbatim in `extra` and the issue's culprit stays empty.
 
+### Infrastructure alerts
+
+`POST /api/{project_id}/alertmanager` (`thermite_core::ingest::alertmanager`) takes Prometheus
+Alertmanager webhooks: same DSN credential, quota and `digest()` as everything else. Four things to
+preserve:
+
+- **One Alertmanager group is one issue, per alert name.** Keying on the full label set would open
+  an issue per pod name. Labels go to `extra`; only the group's labels, `alertname` and `severity`
+  are tags.
+- **The event id is derived from the labels and `startsAt`**, because Alertmanager repeats a firing
+  alert on every `repeat_interval` and group change. A random id would count each repeat.
+- **A cleared group resolves its issue, only from `unresolved`.** Without that a later episode
+  joins an open issue and queues nothing. The DSN key is public, so the fingerprint is built here
+  under an `alertmanager` prefix: a notification can never resolve an application's issue.
+- **An incomplete notification resolves nothing** (`truncatedAlerts`, `MAX_ALERTS`, an unreadable
+  alert): what is missing may still be firing.
+
+The fixtures in `crates/thermite-core/tests/fixtures/alertmanager` are recordings of 0.35.0.
+
 ### Grouping
 
 Ported from Bugsink's `bugsink-v2`. An explicit `fingerprint` wins (with `{{ default }}` substituted,

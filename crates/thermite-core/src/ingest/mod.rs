@@ -9,6 +9,7 @@
 //!   checked in that order. Browser SDKs cannot always set headers, hence the query parameter.
 //! - Success is `200` with `{"id": "<32-hex event id>"}`.
 
+pub mod alertmanager;
 pub mod digest;
 pub mod otlp;
 pub mod outcomes;
@@ -47,6 +48,12 @@ pub fn routes(state: ThermiteState) -> Router<ThermiteState> {
         .route(
             "/api/{project_id}/otlp/v1/traces",
             post(otlp::traces::endpoint),
+        )
+        // Infrastructure alerts. No trailing slash, like OTLP: Alertmanager posts to the URL as
+        // configured.
+        .route(
+            "/api/{project_id}/alertmanager",
+            post(alertmanager::endpoint),
         )
         .layer(RequestBodyLimitLayer::new(max_body))
         // Browser SDKs send cross-origin, so preflight has to succeed and the backoff headers have

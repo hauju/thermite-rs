@@ -1,0 +1,94 @@
+---
+title: Infrastructure alerts
+description: Point Prometheus Alertmanager at a project and its alerts become issues, in the same triage queue as your errors
+sidebarTitle: Infrastructure alerts
+---
+
+## A full disk is an error too
+
+Thermite accepts [Alertmanager](https://prometheus.io/docs/alerting/latest/alertmanager/) webhooks.
+A firing alert becomes an ordinary error event, so "the disk is filling up" sits in the same list
+as the exceptions it is about to cause, and an agent works both from one queue.
+
+Thermite does not collect metrics or evaluate rules. Prometheus, VictoriaMetrics or whatever you
+run keeps doing that, and Thermite takes the result.
+
+## Setup
+
+Create a project for the infrastructure and copy its DSN. From
+`https://<public_key>@errors.example.com/<project_id>`, the webhook URL is
+`https://errors.example.com/api/<project_id>/alertmanager?sentry_key=<public_key>`:
+
+```yaml
+route:
+  receiver: phone
+  group_by: [alertname, namespace]
+  repeat_interval: 12h
+  routes:
+    - receiver: thermite
+      continue: true
+    - receiver: phone
+
+receivers:
+  - name: phone
+    # ... how you are told today
+  - name: thermite
+    webhook_configs:
+      - url: https://errors.example.com/api/42/alertmanager?sentry_key=<public_key>
+        send_resolved: true
+```
+
+`continue: true` is what still sends the alert to your phone: without it, the first route that
+matches is the last one tried.
+
+<Warning>
+**Keep the channel that reaches your phone.** If Thermite runs on the machines these alerts are
+about, it can be down at the same time.
+</Warning>
+
+## What becomes what
+
+| Alertmanager | Thermite |
+| --- | --- |
+| A group (`group_by`), per `alertname` | One issue |
+| One alert, from when it starts firing until it clears | One event |
+| A repeated notification | Nothing, it is recognised as the same event |
+| The last alert of the group clears | The issue is resolved, by "Alertmanager" in its history |
+| The alert fires again later | A regression: the issue reopens, alerts and queues for triage |
+
+Group by what you would fix in one go, and leave out labels such as `pod`: every new pod name would
+open another issue. `group_by: ['...']` does exactly that.
+
+The title is the alert name plus its `summary` annotation, or `description` or `message` if there
+is none. All labels and annotations, and the link to the rule, are on the event under `extra`, so
+links to a runbook or a dashboard reach whoever works on the issue. The group's labels,
+`alertname` and `severity` are tags you can filter by.
+
+| `severity` label | Level |
+| --- | --- |
+| `critical`, `page`, `emergency`, `fatal` | `fatal` |
+| `warning`, `warn` | `warning` |
+| `info`, `none` | `info` |
+| anything else, or no label | `error` |
+
+<Note>
+**An issue you resolve or ignore yourself stays that way while the alert keeps firing**, because
+the repeats are not new events. An ignored issue also stays ignored when the alert clears.
+</Note>
+
+## Limits
+
+Each firing alert costs one event of the project's quota, on every notification that contains it.
+One notification is read up to 1,000 alerts. Beyond that, or when Alertmanager's own `max_alerts`
+has left some out, nothing is resolved, since a missing alert may still be firing.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Connect an agent" icon="bot" href="/docs/guides/mcp">
+    Let an agent work the issues these alerts open.
+  </Card>
+  <Card title="Cron monitoring" icon="clock" href="/docs/guides/cron">
+    The other kind of failure that raises no exception: a job that never ran.
+  </Card>
+</CardGroup>

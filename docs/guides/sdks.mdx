@@ -148,6 +148,7 @@ fifty.
 | `POST /api/{project_id}/store/` | A bare event payload, for older SDKs. |
 | `POST /api/{project_id}/otlp/v1/logs` | OTLP log records. Error-severity records become events; the rest are counted and dropped. |
 | `POST /api/{project_id}/otlp/v1/traces` | OTLP spans in JSON or Protobuf. |
+| `POST /api/{project_id}/alertmanager` | Prometheus Alertmanager webhooks. See [Infrastructure alerts](/docs/guides/alertmanager). |
 
 Credentials are resolved from `?sentry_key=`, then `X-Sentry-Auth`, then the envelope's own `dsn`
 header — whichever your SDK happens to use.

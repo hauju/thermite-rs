@@ -1,0 +1,58 @@
+{
+  "receiver": "thermite",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "resolved",
+      "labels": {
+        "alertname": "ContainerRestarting",
+        "namespace": "shop",
+        "pod": "checkout-7d9f",
+        "severity": "warning"
+      },
+      "annotations": {
+        "description": "Check the previous container log.",
+        "summary": "shop/checkout-7d9f restarted 4 times in 6 hours"
+      },
+      "startsAt": "2026-12-16T22:11:02Z",
+      "endsAt": "2026-12-16T22:11:08Z",
+      "generatorURL": "http://vmalert:8880/vmalert/alert?group_id=1&alert_id=2",
+      "fingerprint": "e70289ea52106d7a"
+    },
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "ContainerRestarting",
+        "namespace": "shop",
+        "pod": "checkout-x2k4",
+        "severity": "warning"
+      },
+      "annotations": {
+        "description": "Check the previous container log.",
+        "summary": "shop/checkout-x2k4 restarted 4 times in 6 hours"
+      },
+      "startsAt": "2026-12-16T22:11:02Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://vmalert:8880/vmalert/alert?group_id=1&alert_id=2",
+      "fingerprint": "3ef73c9714de7d07"
+    }
+  ],
+  "notification_reason": "first notification",
+  "groupLabels": {
+    "alertname": "ContainerRestarting",
+    "namespace": "shop"
+  },
+  "commonLabels": {
+    "alertname": "ContainerRestarting",
+    "namespace": "shop",
+    "severity": "warning"
+  },
+  "commonAnnotations": {
+    "description": "Check the previous container log."
+  },
+  "routeLabels": {},
+  "externalURL": "http://2d21beba352e:9093",
+  "version": "4",
+  "groupKey": "{}:{alertname=\"ContainerRestarting\", namespace=\"shop\"}",
+  "truncatedAlerts": 0
+}

@@ -19,6 +19,7 @@
         "guides/mcp",
         "guides/managed-agents",
         "guides/cron",
+        "guides/alertmanager",
         "guides/authentication"
       ]
     }

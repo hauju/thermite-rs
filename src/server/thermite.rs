@@ -39,7 +39,8 @@ pub fn ingest_router(state: AppState, trust_proxy_headers: bool) -> Router {
         .layer(Extension(limiter))
 }
 
-/// True for the SDK-facing ingest paths (`/api/{integer}/envelope/`, `/store/`, `/otlp/v1/logs`, `/otlp/v1/traces`).
+/// True for the SDK-facing ingest paths (`/api/{integer}/envelope/`, `/store/`, `/otlp/v1/logs`, `/otlp/v1/traces`,
+/// `/alertmanager`).
 ///
 /// The global per-IP backstop consults this to stay out of the way: its plain-text 429 carries
 /// none of the headers below, and it sits outside the ingest CORS layer, so a browser SDK could
@@ -56,7 +57,13 @@ pub fn is_ingest_path(path: &str) -> bool {
         && project_id.bytes().all(|b| b.is_ascii_digit())
         && matches!(
             endpoint,
-            "envelope/" | "store/" | "envelope" | "store" | "otlp/v1/logs" | "otlp/v1/traces"
+            "envelope/"
+                | "store/"
+                | "envelope"
+                | "store"
+                | "otlp/v1/logs"
+                | "otlp/v1/traces"
+                | "alertmanager"
         )
 }
 

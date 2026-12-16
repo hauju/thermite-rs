@@ -109,6 +109,7 @@ fn ingest_paths_are_recognised_and_nothing_else_is() {
     // endpoints get; the global backstop's plain-text one carries no Retry-After.
     assert!(is_ingest_path("/api/42/otlp/v1/logs"));
     assert!(is_ingest_path("/api/1/otlp/v1/traces"));
+    assert!(is_ingest_path("/api/1/alertmanager"));
 
     // The read API, and anything else, must stay behind the global backstop.
     assert!(!is_ingest_path("/api/v1/issues"));
