@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::api::page_size;
 use crate::error::{AppError, AppResult};
 use crate::protocol::event as event_payload;
+use crate::sourcemaps::{MAX_ERRORS, SourceMapError};
 use crate::state::ThermiteState;
 
 const STATUSES: [&str; 3] = ["unresolved", "resolved", "ignored"];
@@ -159,6 +160,7 @@ pub struct EventDetail {
     pub exception: Vec<Value>,
     /// Always an array, for the same reason.
     pub breadcrumbs: Vec<Value>,
+    pub processing_errors: Vec<ProcessingError>,
 
     pub tags: Value,
     pub contexts: Value,
@@ -167,6 +169,33 @@ pub struct EventDetail {
     pub request: Value,
     pub sdk: Value,
     pub modules: Value,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProcessingError {
+    #[serde(rename = "type")]
+    pub kind: SourceMapError,
+    pub url: String,
+    pub debug_id: Uuid,
+}
+
+/// The SDK can send its own errors, including ones that look like ours.
+fn processing_errors(data: &Value) -> Vec<ProcessingError> {
+    let Some(entries) = data.get("errors").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let kind = entry.get("type").filter(|v| v.is_string())?;
+            Some(ProcessingError {
+                kind: SourceMapError::deserialize(kind).ok()?,
+                debug_id: entry.get("debug_id")?.as_str()?.parse().ok()?,
+                url: entry.get("url")?.as_str()?.to_string(),
+            })
+        })
+        .take(MAX_ERRORS)
+        .collect()
 }
 
 #[derive(sqlx::FromRow)]
@@ -202,6 +231,7 @@ impl From<EventRow> for EventDetail {
                 .into_iter()
                 .cloned()
                 .collect(),
+            processing_errors: processing_errors(&row.data),
             tags: owned("tags"),
             contexts: owned("contexts"),
             extra: owned("extra"),
@@ -675,4 +705,56 @@ pub async fn event_by_id(db: &PgPool, org: OrgId, event_id: &str) -> AppResult<E
     .await?;
 
     row.map(EventDetail::from).ok_or(AppError::NotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_known_processing_errors_with_a_bundle_and_debug_id_survive() {
+        for data in [
+            json!({}),
+            json!({"errors": null}),
+            json!({"errors": "oops"}),
+            json!({"errors": {"values": []}}),
+        ] {
+            assert!(processing_errors(&data).is_empty());
+        }
+
+        let id = Uuid::new_v4();
+        let data = json!({"errors": [
+            null, false, 1, "oops", [], {},
+            ["js_no_source", "app.js", id],
+            {"type": {"js_no_source": null}, "url": "app.js", "debug_id": id},
+            {"type": "unknown", "url": "app.js", "debug_id": id},
+            {"type": "js_no_source", "url": "app.js"},
+            {"type": "js_no_source", "url": "app.js", "debug_id": "not a uuid"},
+            {"type": "js_no_source", "url": "app.js", "debug_id": [id]},
+            {"type": "js_no_source", "url": {}, "debug_id": id},
+            {"type": "js_no_source", "url": "app.js", "debug_id": id, "extra": ["ignored"]},
+        ]});
+        assert_eq!(
+            json!(processing_errors(&data)),
+            json!([
+                {"type": "js_no_source", "url": "app.js", "debug_id": id}
+            ])
+        );
+    }
+
+    #[test]
+    fn the_first_ten_valid_processing_errors_reach_readers_in_order() {
+        let kinds = [
+            "js_no_source",
+            "js_invalid_source",
+            "js_too_many_sources",
+            "js_source_maps_busy",
+        ];
+        let entries: Vec<_> = (0..12).map(|i| json!({
+            "type": kinds[i % kinds.len()], "url": format!("{i}.js"), "debug_id": Uuid::new_v4()
+        })).collect();
+        let data = json!({"errors": entries});
+        assert_eq!(json!(processing_errors(&data)), json!(entries[..10]));
+    }
 }

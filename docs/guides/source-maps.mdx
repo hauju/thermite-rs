@@ -110,6 +110,11 @@ React Native (Hermes) maps are not supported.
 
 ## When a stack stays minified
 
+Check the notice above the stack trace. It names the bundle and debug ID if the map was missing,
+couldn’t be read, or was skipped because Thermite hit an event limit or was busy. The same details
+appear in `processing_errors` in the API and MCP. A position outside the map’s coverage stays
+minified without a notice.
+
 - **The event is older than the upload.** Trigger the error again.
 - **The deployed files are not the ones that were uploaded.** Building twice gives two sets of IDs:
   upload from the same build you deploy.

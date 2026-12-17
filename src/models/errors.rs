@@ -266,8 +266,27 @@ pub struct EventDetail {
     pub message: Option<String>,
     pub exception: Vec<ExceptionValue>,
     pub breadcrumbs: Vec<Breadcrumb>,
+    pub processing_errors: Vec<ProcessingError>,
     /// Flattened `key = value` pairs from tags, contexts, user and request.
     pub context: Vec<ContextGroup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessingError {
+    pub message: String,
+    pub url: String,
+    pub debug_id: String,
+}
+
+impl ProcessingError {
+    pub fn filename(&self) -> &str {
+        self.url
+            .split(['?', '#'])
+            .next()
+            .and_then(|path| path.rsplit(['/', '\\']).next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("unknown file")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -391,6 +410,7 @@ pub(crate) use convert::ago;
 #[cfg(feature = "server")]
 mod convert {
     use serde_json::Value;
+    use thermite_core::sourcemaps::SourceMapError;
 
     use super::*;
 
@@ -833,6 +853,22 @@ mod convert {
                 })
                 .collect();
 
+            let processing_errors = event
+                .processing_errors
+                .into_iter()
+                .map(|error| ProcessingError {
+                    message: match error.kind {
+                        SourceMapError::Missing => "No source map for",
+                        SourceMapError::Invalid => "Couldn’t read the source map for",
+                        SourceMapError::Limit => "Source map limit reached for",
+                        SourceMapError::Busy => "Thermite was too busy to read the source map for",
+                    }
+                    .into(),
+                    url: error.url,
+                    debug_id: error.debug_id.to_string(),
+                })
+                .collect();
+
             let context = [
                 // "This event's", because the rail beside it shows the tags across every event
                 // and two cards both titled "Tags" read as the same data twice.
@@ -861,6 +897,7 @@ mod convert {
                 message: event.message,
                 exception,
                 breadcrumbs,
+                processing_errors,
                 context,
             }
         }

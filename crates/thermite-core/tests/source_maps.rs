@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use sqlx::PgPool;
 use thermite_core::ThermiteState;
+use thermite_core::protocol::grouping::group;
 use thermite_core::retention::{Policy, sweep};
 use tower::ServiceExt;
 
@@ -118,14 +119,24 @@ async fn an_uploaded_map_turns_a_minified_stack_into_source(db: PgPool) {
     let project_id = create_project(&db, "shop", PUBLIC_KEY).await;
     let state = state(db.clone());
 
-    // Before the upload the event is stored as it came.
-    let before = ingest(&state, project_id, browser_event(DEBUG_ID)).await;
+    // Three frames, one missing bundle. Recording it must not move the issue.
+    let event = browser_event(DEBUG_ID);
+    let fingerprint = group(&event).hash;
+    let before = ingest(&state, project_id, event).await;
     assert_eq!(frames(&before)[2]["filename"], json!(BUNDLE_URL));
+    assert_eq!(
+        before["errors"],
+        json!([
+            { "type": "js_no_source", "url": BUNDLE_URL, "debug_id": DEBUG_ID }
+        ])
+    );
+    assert_eq!(group(&before).hash, fingerprint);
 
     let done = upload(&state, "shop", SENTRY_CLI).await;
     assert_eq!(done, json!({ "state": "ok", "missingChunks": [] }));
 
     let after = ingest(&state, project_id, browser_event(DEBUG_ID)).await;
+    assert!(after.get("errors").is_none());
     let crash = &frames(&after)[2];
     assert_eq!(crash["filename"], json!("src/cart.ts"));
     assert_eq!(crash["function"], json!("applyDiscount"));
@@ -153,6 +164,38 @@ async fn an_uploaded_map_turns_a_minified_stack_into_source(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn only_bundles_in_the_stack_are_reported_after_the_sdks_own_errors(db: PgPool) {
+    let project_id = create_project(&db, "shop", PUBLIC_KEY).await;
+    let state = state(db);
+    let mut event = browser_event(DEBUG_ID);
+    let sdk = json!({"type": "invalid_data", "name": "timestamp"});
+    event["errors"] = json!([sdk]);
+    let outer = uuid::Uuid::new_v4();
+    event["debug_meta"]["images"].as_array_mut().unwrap().extend([
+        json!({"type": "sourcemap", "code_file": "outer.js", "debug_id": outer}),
+        json!({"type": "sourcemap", "code_file": "unused.js", "debug_id": uuid::Uuid::new_v4()}),
+        json!({"type": "sourcemap", "code_file": "mirror.js", "debug_id": DEBUG_ID}),
+    ]);
+    event["exception"]["values"][0]["stacktrace"]["frames"][0]["filename"] = json!("outer.js");
+    event["exception"]["values"][0]["stacktrace"]["frames"][1]["filename"] = json!("mirror.js");
+
+    let stored = ingest(&state, project_id, event).await;
+    assert_eq!(
+        stored["errors"],
+        json!([
+            sdk,
+            { "type": "js_no_source", "url": BUNDLE_URL, "debug_id": DEBUG_ID },
+            { "type": "js_no_source", "url": "outer.js", "debug_id": outer },
+        ])
+    );
+
+    let mut event = browser_event(DEBUG_ID);
+    event["errors"] = json!({"unexpected": true});
+    let stored = ingest(&state, project_id, event).await;
+    assert_eq!(stored["errors"], json!({"unexpected": true}));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn an_event_survives_whatever_its_maps_look_like(db: PgPool) {
     let project_id = create_project(&db, "shop", PUBLIC_KEY).await;
     let state = state(db.clone());
@@ -163,9 +206,13 @@ async fn an_event_survives_whatever_its_maps_look_like(db: PgPool) {
     let invalid = browser_event("nope");
     let mut outside = browser_event(DEBUG_ID);
     outside["exception"]["values"][0]["stacktrace"]["frames"][2]["lineno"] = json!(9_000);
-    for event in [unknown, invalid, outside] {
+    let stored = ingest(&state, project_id, unknown).await;
+    assert_eq!(frames(&stored)[2]["filename"], json!(BUNDLE_URL));
+    assert_eq!(stored["errors"][0]["type"], "js_no_source");
+    for event in [invalid, outside] {
         let stored = ingest(&state, project_id, event).await;
         assert_eq!(frames(&stored)[2]["filename"], json!(BUNDLE_URL));
+        assert!(stored.get("errors").is_none());
     }
 
     // A row that no longer decodes, as a bad write or a format change would leave it.
@@ -175,6 +222,12 @@ async fn an_event_survives_whatever_its_maps_look_like(db: PgPool) {
         .unwrap();
     let stored = ingest(&state, project_id, browser_event(DEBUG_ID)).await;
     assert_eq!(frames(&stored)[2]["filename"], json!(BUNDLE_URL));
+    assert_eq!(
+        stored["errors"],
+        json!([
+            { "type": "js_invalid_source", "url": BUNDLE_URL, "debug_id": DEBUG_ID }
+        ])
+    );
 }
 
 #[sqlx::test(migrations = "../../migrations")]
@@ -406,4 +459,7 @@ async fn one_event_cannot_hold_every_map_in_memory(db: PgPool) {
         .collect();
     // Only one fits, and it is the one that crashed.
     assert_eq!(resolved, [false, false, false, true]);
+    assert_eq!(stored["errors"].as_array().unwrap().len(), 3);
+    assert_eq!(stored["errors"][0]["type"], "js_too_many_sources");
+    assert_eq!(stored["errors"][0]["url"], "https://shop.example/3.js");
 }

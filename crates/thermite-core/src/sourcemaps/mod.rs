@@ -2,8 +2,8 @@
 //!
 //! A build uploads its maps with the unmodified Sentry tooling ([`upload`]), and an event is
 //! resolved against them once, at ingest, before it is grouped and stored. So the culprit, the
-//! dashboard, the REST API and the MCP tools all see original source, and none of them knows maps
-//! exist. The cost is order: a map uploaded after an event does not improve that event.
+//! dashboard, the REST API and the MCP tools all see original source or why it was unavailable.
+//! The cost is order: a map uploaded after an event does not improve that event.
 //!
 //! Matching is by **debug ID** only. The bundler stamps the same UUID into a bundle and its map,
 //! the SDK reports the bundle's in `debug_meta`, and nothing has to agree on a release name or a URL.
@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -36,11 +37,25 @@ use map::{Map, Original, Position};
 const MAX_FRAMES: usize = 250;
 /// Distinct bundles looked up per event.
 const MAX_MAPS: usize = 50;
+pub(crate) const MAX_ERRORS: usize = 10;
+
 /// Decoded maps kept in memory, and the most one event may hold while it is resolved.
 const CACHE_BYTES: usize = map::MAX_DECODED_BYTES;
 /// How long an event waits for the one before it. Events are resolved one at a time, because the
 /// DSN is public and a map can be large: past this it is stored minified rather than held up.
 const MAX_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum SourceMapError {
+    #[serde(rename = "js_no_source")]
+    Missing,
+    #[serde(rename = "js_invalid_source")]
+    Invalid,
+    #[serde(rename = "js_too_many_sources")]
+    Limit,
+    #[serde(rename = "js_source_maps_busy")]
+    Busy,
+}
 
 /// Decoded maps, shared by every event that needs them.
 pub struct Cache {
@@ -140,19 +155,18 @@ struct Resolved {
     function: Option<String>,
 }
 
+struct Bundle {
+    debug_id: Uuid,
+    url: String,
+    problem: Option<SourceMapError>,
+}
+
 async fn resolve(state: &ThermiteState, project_id: i64, payload: &mut Value) -> AppResult<()> {
     let images = debug_ids(payload);
     if images.is_empty() {
         return Ok(());
     }
-    let lookups = lookups(payload, &images);
-    // Innermost frame first: if not every map fits, the one where it crashed matters most.
-    let mut wanted: Vec<Uuid> = Vec::new();
-    for lookup in lookups.iter().rev() {
-        if wanted.len() < MAX_MAPS && !wanted.contains(&lookup.debug_id) {
-            wanted.push(lookup.debug_id);
-        }
-    }
+    let (lookups, wanted, mut bundles) = lookups(payload, &images);
     if wanted.is_empty() {
         return Ok(());
     }
@@ -165,33 +179,52 @@ async fn resolve(state: &ThermiteState, project_id: i64, payload: &mut Value) ->
     .bind(&wanted)
     .fetch_all(&state.db)
     .await?;
-    if stored.is_empty() {
-        return Ok(());
-    }
-
-    let turn = state.source_maps.resolving.acquire();
-    let Ok(_turn) = tokio::time::timeout(MAX_WAIT, turn).await else {
-        tracing::warn!(
-            project_id,
-            "source maps are busy, storing the event minified"
-        );
-        return Ok(());
+    let turn = if stored.is_empty() {
+        None
+    } else {
+        let turn = tokio::time::timeout(MAX_WAIT, state.source_maps.resolving.acquire()).await;
+        if turn.is_err() {
+            tracing::warn!(
+                project_id,
+                "source maps are busy, storing the event minified"
+            );
+        }
+        turn.ok()
     };
 
     let mut maps = HashMap::new();
     let mut held = 0;
-    for id in &wanted {
-        let Some((_, uploaded_at, _)) = stored.iter().find(|(stored, ..)| stored == id) else {
+    for bundle in bundles.iter_mut().take(wanted.len()) {
+        let id = bundle.debug_id;
+        let Some((_, uploaded_at, _)) = stored.iter().find(|(stored, ..)| *stored == id) else {
+            bundle.problem = Some(SourceMapError::Missing);
             continue;
         };
-        if let Some(map) = load(state, (project_id, *id), *uploaded_at).await? {
-            held += map.weight;
-            if held > CACHE_BYTES {
-                break;
+        if turn.is_none() {
+            bundle.problem = Some(SourceMapError::Busy);
+            continue;
+        }
+        if held > CACHE_BYTES {
+            bundle.problem = Some(SourceMapError::Limit);
+            continue;
+        }
+        match load(state, (project_id, id), *uploaded_at).await? {
+            Err(problem) => bundle.problem = Some(problem),
+            Ok(map) => {
+                held += map.weight;
+                if held > CACHE_BYTES {
+                    bundle.problem = Some(SourceMapError::Limit);
+                } else {
+                    maps.insert(id, map);
+                }
             }
-            maps.insert(*id, map);
         }
     }
+    record_errors(payload, bundles);
+    if turn.is_none() {
+        return Ok(());
+    }
+
     let resolved = tokio::task::spawn_blocking(move || {
         lookups
             .iter()
@@ -234,13 +267,34 @@ async fn resolve(state: &ThermiteState, project_id: i64, payload: &mut Value) ->
     Ok(())
 }
 
+fn record_errors(payload: &mut Value, bundles: Vec<Bundle>) {
+    if !bundles.iter().any(|b| b.problem.is_some()) {
+        return;
+    }
+    let Some(event) = payload.as_object_mut() else {
+        return;
+    };
+    let Some(entries) = event
+        .entry("errors")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+    else {
+        return;
+    };
+    let errors = bundles.into_iter().filter_map(|bundle| {
+        let kind = bundle.problem?;
+        Some(json!({ "type": kind, "url": bundle.url, "debug_id": bundle.debug_id }))
+    });
+    entries.extend(errors.take(MAX_ERRORS));
+}
+
 async fn load(
     state: &ThermiteState,
     key: (i64, Uuid),
     uploaded_at: DateTime<Utc>,
-) -> AppResult<Option<Arc<Map>>> {
+) -> AppResult<Result<Arc<Map>, SourceMapError>> {
     if let Some(cached) = state.source_maps.get(key, uploaded_at) {
-        return Ok(cached);
+        return Ok(cached.ok_or(SourceMapError::Invalid));
     }
 
     let row: Option<(Vec<u8>, Option<Vec<u8>>)> = sqlx::query_as(
@@ -254,7 +308,7 @@ async fn load(
     .await?;
     // Replaced or evicted since it was listed.
     let Some((map, minified)) = row else {
-        return Ok(None);
+        return Ok(Err(SourceMapError::Missing));
     };
 
     let decoded = tokio::task::spawn_blocking(move || {
@@ -276,7 +330,7 @@ async fn load(
         }
     };
     state.source_maps.put(key, uploaded_at, map.clone());
-    Ok(map)
+    Ok(map.ok_or(SourceMapError::Invalid))
 }
 
 fn look_up(
@@ -351,22 +405,49 @@ fn debug_ids(payload: &Value) -> HashMap<String, Uuid> {
         .collect()
 }
 
-fn lookups(payload: &mut Value, images: &HashMap<String, Uuid>) -> Vec<Lookup> {
+/// Innermost frame first: if not every map fits, the one where it crashed matters most.
+fn lookups(
+    payload: &mut Value,
+    images: &HashMap<String, Uuid>,
+) -> (Vec<Lookup>, Vec<Uuid>, Vec<Bundle>) {
     let mut lookups = Vec::new();
-    for (stack, frames) in stacks(payload).into_iter().enumerate() {
-        for (index, frame) in frames.iter().enumerate() {
+    let mut wanted = Vec::new();
+    let mut bundles: Vec<Bundle> = Vec::new();
+    for (stack, frames) in stacks(payload).into_iter().enumerate().rev() {
+        for (index, frame) in frames.iter().enumerate().rev() {
             let Some(frame) = frame.as_object() else {
                 continue;
             };
             let number = |key| frame.get(key)?.as_u64()?.try_into().ok();
-            if let Some(debug_id) = file(frame).and_then(|file| images.get(file))
+            if let Some(url) = file(frame)
+                && let Some(&debug_id) = images.get(url)
                 && let Some(line) = number("lineno")
                 && let Some(column) = number("colno")
             {
+                let full = lookups.len() == MAX_FRAMES;
+                if let Some(bundle) = bundles.iter_mut().find(|b| b.debug_id == debug_id) {
+                    if full {
+                        bundle.problem = Some(SourceMapError::Limit);
+                    }
+                } else if bundles.len() < MAX_MAPS + MAX_ERRORS {
+                    // Keep the requested bundles first, then just enough to report the overflow.
+                    let skipped = full || wanted.len() == MAX_MAPS;
+                    if !skipped {
+                        wanted.push(debug_id);
+                    }
+                    bundles.push(Bundle {
+                        debug_id,
+                        url: url.to_string(),
+                        problem: skipped.then_some(SourceMapError::Limit),
+                    });
+                }
+                if full {
+                    continue;
+                }
                 lookups.push(Lookup {
                     stack,
                     frame: index,
-                    debug_id: *debug_id,
+                    debug_id,
                     at: Position { line, column },
                     function: frame
                         .get("function")
@@ -376,8 +457,8 @@ fn lookups(payload: &mut Value, images: &HashMap<String, Uuid>) -> Vec<Lookup> {
             }
         }
     }
-    lookups.truncate(MAX_FRAMES);
-    lookups
+    lookups.reverse();
+    (lookups, wanted, bundles)
 }
 
 fn file(frame: &serde_json::Map<String, Value>) -> Option<&str> {
@@ -395,22 +476,43 @@ fn stacks(payload: &mut Value) -> Vec<&mut Vec<Value>> {
     let Some(payload) = payload.as_object_mut() else {
         return Vec::new();
     };
-    let mut found = Vec::new();
+    // Read backwards, the exception that was thrown comes before the other threads,
+    // regardless of the order the SDK wrote the fields in.
+    let mut threads = Vec::new();
+    let mut crashed = Vec::new();
+    let mut event = None;
+    let mut exceptions = Vec::new();
     for (key, value) in payload.iter_mut() {
         match key.as_str() {
-            "stacktrace" => found.extend(value.get_mut("frames").and_then(Value::as_array_mut)),
+            "stacktrace" => event = value.get_mut("frames").and_then(Value::as_array_mut),
             "exception" | "threads" => {
-                // Either `{ "values": [...] }` or, from older SDKs, the list itself.
-                let values = match value {
-                    Value::Array(values) => Some(values),
-                    other => other.get_mut("values").and_then(Value::as_array_mut),
+                // Older SDKs send a bare list or a single exception.
+                let values = if value.get("values").is_some() {
+                    &mut value["values"]
+                } else {
+                    value
                 };
-                found.extend(values.into_iter().flatten().filter_map(frames));
+                let values = match values {
+                    Value::Array(values) => values.as_mut_slice(),
+                    other => std::slice::from_mut(other),
+                };
+                for holder in values {
+                    if key == "exception" {
+                        exceptions.extend(frames(holder));
+                    } else if holder.get("crashed").and_then(Value::as_bool) == Some(true) {
+                        crashed.extend(frames(holder));
+                    } else {
+                        threads.extend(frames(holder));
+                    }
+                }
             }
             _ => {}
         }
     }
-    found
+    threads.extend(crashed);
+    threads.extend(event);
+    threads.extend(exceptions);
+    threads
 }
 
 #[cfg(test)]

@@ -918,6 +918,29 @@ async fn event_view(cx: &Cx, event: &EventDetail, repo_url: Option<&str>) -> Res
                     </span>
                 </div>
             </section>
+            if !event.processing_errors.is_empty() {
+                <aside
+                    class="rounded-xl border border-warning/40 bg-warning/5 px-5 py-3 text-sm"
+                >
+                    <ul>
+                        for error in &event.processing_errors {
+                            <li>
+                                (&error.message)
+                                " "
+                                <code class="break-all" title=(&error.url)>
+                                    (error.filename())
+                                </code>
+                                <span class="text-muted" title=(&error.debug_id)>
+                                    (format!(" (debug ID {:.8}…)", error.debug_id))
+                                </span>
+                            </li>
+                        }
+                    </ul>
+                    <a class="link text-primary" href="/docs/guides/source-maps">
+                        "Troubleshoot source maps"
+                    </a>
+                </aside>
+            }
             // Innermost exception first: that is the one that actually threw. Outer exceptions
             // follow under a "caused by" rule, reading the chain outwards.
             for (i, exception) in event.exception.iter().rev().enumerate() {

@@ -294,8 +294,8 @@ consumed compressed IPv6. Do not "restore fidelity" to upstream there.
 ### Source maps
 
 `thermite_core::sourcemaps` rewrites minified JavaScript frames to original source **at ingest**,
-after scrubbing and before `digest()`, so the culprit and every reader see source and none of them
-knows maps exist. Builds upload with the unmodified `sentry-cli` or bundler plugins to Sentry's own
+after scrubbing and before `digest()`, so the culprit and every reader see source. Builds upload
+with the unmodified `sentry-cli` or bundler plugins to Sentry's own
 paths (`/api/0/organizations/{org}/chunk-upload/` and `…/artifactbundle/assemble/`), behind the same
 `ApiAuth` as `/api/v1`, with the organization taken from the path. `docs/guides/source-maps.mdx` is
 the user guide.
@@ -308,7 +308,9 @@ Six things to preserve:
   minified name when unsure: minifiers reuse a letter in every scope, and a wrong name reaches the
   culprit.
 - **An event is never lost over its maps.** Every failure stores the frame as it was sent. The work
-  that can panic runs on another thread and is given positions, not the payload.
+  that can panic runs on another thread and is given positions, not the payload. Append map problems
+  to the SDK's `errors`, once per debug ID, nearest the crash first. Treat the whole array as
+  client input when building `EventDetail.processing_errors`. Both sides stop at ten problems.
 - **Debug IDs are the only match**, scoped to the project: they are public in every bundle, so a
   lookup across projects would hand out someone's source.
 - **Uploading creates no `releases` row.** That order means "first reported", and fix verdicts and
