@@ -124,7 +124,8 @@ impl Schedule {
                 parse_cron(expression)
                     .ok()?
                     .after(&local)
-                    .next()
+                    // During the repeated hour cron offers both occurrences, earlier one first.
+                    .find(|next| next > &local)
                     .map(|next| next.with_timezone(&Utc))
             }
             Self::Interval { every, unit } => Some(after + unit.duration(*every)),
@@ -186,6 +187,16 @@ mod tests {
         assert_eq!(
             schedule.next_after(at("2026-08-04T00:00:00Z"), "UTC"),
             Some(at("2026-08-04T03:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn recovery_in_the_repeated_hour_skips_the_earlier_occurrence() {
+        let schedule = Schedule::parse("crontab", "30 2 * * *", None).unwrap();
+        // It's 02:15 in Berlin for the second time. The first 02:30 has already passed.
+        assert_eq!(
+            schedule.next_after(at("2026-10-25T01:15:00Z"), "Europe/Berlin"),
+            Some(at("2026-10-25T01:30:00Z"))
         );
     }
 

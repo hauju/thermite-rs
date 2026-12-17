@@ -95,8 +95,8 @@ coverage. Send `monitor_config` at least once.
 
 ## What failure looks like
 
-A sweep runs every minute. When a monitor is past due by more than its margin, or a run has been
-open longer than `max_runtime`, Thermite raises a synthetic error event with an explicit
+A sweep runs every minute. When a run has not started by the end of its margin, or has been open
+longer than `max_runtime`, Thermite raises a synthetic error event with an explicit
 fingerprint:
 
 ```
@@ -108,10 +108,14 @@ Those are two different bugs, so they stay two different issues, and a job broke
 issue rather than seven. From there it is an ordinary issue: alerts fire, triage queues it, and an
 agent working the queue sees it beside the exceptions.
 
+If no replica sweeps for more than three minutes, Thermite may have missed a check-in,
+including the one that closed a run. It skips check-in windows that overlapped the gap
+and resumes monitoring at the next run. Deadlines that passed before the gap still count.
+
 <Note>
 The sweep advances the window past a failure it has reported, so the **next** missed run is
-reported too rather than the monitor going quiet after one alert. A successful check-in clears the
-flag and re-arms it.
+reported too rather than the monitor going quiet after one alert. They count on the same issue, and
+an issue you resolved while the job was still broken reopens.
 </Note>
 
 ## Where to see it

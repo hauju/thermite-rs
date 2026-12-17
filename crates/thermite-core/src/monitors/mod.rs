@@ -9,6 +9,9 @@
 //! event**, digested through the same path as any exception. Grouping, the notifications outbox,
 //! alert delivery, triage and retention then apply unchanged. Cron monitoring is a new *source*
 //! of events, not a second pipeline running beside them.
+//!
+//! If no replica sweeps for more than three minutes, Thermite may have lost check-ins.
+//! The first sweep back advances overlapping windows without reporting a miss or timeout.
 
 pub mod schedule;
 
@@ -72,6 +75,18 @@ pub struct Monitor {
     pub status: Option<String>,
     pub last_checkin_at: Option<DateTime<Utc>>,
     pub next_due_at: Option<DateTime<Utc>>,
+}
+
+impl Monitor {
+    fn next_after(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        Schedule::parse(
+            &self.schedule_type,
+            &self.schedule_value,
+            self.schedule_unit.as_deref(),
+        )
+        .ok()
+        .and_then(|schedule| schedule.next_after(now, &self.timezone))
+    }
 }
 
 /// Records a check-in, creating or updating the monitor it names.
@@ -141,19 +156,14 @@ async fn complete_run(db: &PgPool, monitor_id: i64, status: &str) -> AppResult<(
     };
 
     let now = Utc::now();
-    let next_due = Schedule::parse(
-        &monitor.schedule_type,
-        &monitor.schedule_value,
-        monitor.schedule_unit.as_deref(),
-    )
-    .ok()
-    .and_then(|schedule| schedule.next_after(now, &monitor.timezone));
+    let next_due = monitor.next_after(now);
 
     // `reported_at` is cleared here: a job that has recovered must be able to alert again the
     // next time it breaks.
     sqlx::query(
         "update monitors
-            set status = $2, last_checkin_at = $3, next_due_at = $4, reported_at = null
+            set status = $2, last_checkin_at = $3, next_due_at = $4, reported_at = null,
+                runs_settled_at = now()
           where id = $1",
     )
     .bind(monitor_id)
@@ -298,19 +308,84 @@ struct OverdueRow {
 /// One pass: raise an event for every monitor whose run is overdue or overrunning.
 ///
 /// Claiming is by `reported_at`, set in the same statement that selects the row, so concurrent
-/// replicas cannot both report the same miss.
+/// replicas cannot both report the same miss. It is a lease, cleared once the window has moved on:
+/// a claim that outlives ten minutes belongs to a sweep that died before reporting.
+///
+/// A run that is open and still within its `max_runtime` is neither missed nor timed out, however
+/// far past the margin it is.
 pub async fn sweep(db: &PgPool) -> AppResult<Swept> {
     let mut swept = Swept::default();
+    let mut tx = db.begin().await?;
+
+    // Take the time after acquiring the lock: now() would date a waiting replica's sweep
+    // from the start of its transaction, possibly before the sweep it waited for.
+    let last: Option<DateTime<Utc>> =
+        sqlx::query_scalar("select last_sweep_at from monitor_sweep_state for update")
+            .fetch_one(&mut *tx)
+            .await?;
+    let now: DateTime<Utc> = sqlx::query_scalar("select clock_timestamp()")
+        .fetch_one(&mut *tx)
+        .await?;
+    let outage = last.filter(|last| now - *last > Duration::minutes(3));
+    let mut excused = 0;
+    if let Some(last) = outage {
+        // Even a window still within its margin may have lost a check-in, and so may a run that
+        // was still within its runtime when the gap began. Drain every batch
+        // before publishing the new sweep time, including rows locked by a concurrent ingest.
+        loop {
+            let affected: Vec<Monitor> = sqlx::query_as(
+                "select * from monitors m
+                  where next_due_at < $1
+                    and (reported_at is null or reported_at < $1 - interval '10 minutes')
+                    and (next_due_at + make_interval(mins => checkin_margin_minutes) > $2
+                         or exists (
+                            select 1 from monitor_checkins c
+                             where c.monitor_id = m.id and c.status = 'in_progress'
+                               and c.created_at > coalesce(m.runs_settled_at, '-infinity')
+                               and c.created_at
+                                   + make_interval(mins => greatest(m.max_runtime_minutes, 1)) >= $2))
+                  order by next_due_at limit $3 for update",
+            )
+            .bind(now)
+            .bind(last)
+            .bind(SWEEP_BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+            if affected.is_empty() {
+                break;
+            }
+
+            let (ids, dates): (Vec<_>, Vec<_>) =
+                affected.iter().map(|m| (m.id, m.next_after(now))).unzip();
+            sqlx::query(
+                "update monitors m set next_due_at = runs.due, runs_settled_at = $3
+                   from unnest($1::bigint[], $2::timestamptz[]) as runs(id, due)
+                  where m.id = runs.id",
+            )
+            .bind(ids)
+            .bind(dates)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            excused += affected.len();
+        }
+    }
 
     let overdue: Vec<OverdueRow> = sqlx::query_as(
         "with due as (
              update monitors m
-                set reported_at = now()
+                set reported_at = $2
               where m.id in (
-                    select id from monitors
+                    select id from monitors o
                      where next_due_at is not null
-                       and reported_at is null
-                       and next_due_at + make_interval(mins => checkin_margin_minutes) < now()
+                       and (reported_at is null or reported_at < $2 - interval '10 minutes')
+                       and next_due_at + make_interval(mins => checkin_margin_minutes) < $2
+                       and not exists (
+                            select 1 from monitor_checkins c
+                             where c.monitor_id = o.id and c.status = 'in_progress'
+                               and c.created_at > coalesce(o.runs_settled_at, '-infinity')
+                               and c.created_at
+                                   + make_interval(mins => greatest(o.max_runtime_minutes, 1)) >= $2)
                      order by next_due_at
                      limit $1
                      for update skip locked
@@ -321,26 +396,41 @@ pub async fn sweep(db: &PgPool) -> AppResult<Swept> {
                 d.timezone, d.max_runtime_minutes, d.next_due_at,
                 (select c.created_at from monitor_checkins c
                   where c.monitor_id = d.id and c.status = 'in_progress'
+                    and c.created_at > coalesce(d.runs_settled_at, '-infinity')
                   order by c.created_at desc limit 1) as open_since
            from due d",
     )
     .bind(SWEEP_BATCH)
-    .fetch_all(db)
+    .bind(now)
+    .fetch_all(&mut *tx)
     .await?;
+
+    sqlx::query("update monitor_sweep_state set last_sweep_at = $1")
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if let Some(last) = outage {
+        tracing::warn!(
+            gap_seconds = (now - last).num_seconds(),
+            excused,
+            "cron monitoring resumed after a gap"
+        );
+    }
 
     for monitor in overdue {
         // A run that started and never reported back is a timeout; one that never started at all
         // is a miss. Both are failures, but they point at different bugs, so they group apart.
-        let timed_out = monitor.open_since.is_some_and(|started| {
-            Utc::now() - started > Duration::minutes(monitor.max_runtime_minutes.max(1) as i64)
-        });
+        // Open runs still within their runtime were not claimed above.
+        let timed_out = monitor.open_since.is_some();
         let status = if timed_out { "timeout" } else { "missed" };
 
         let payload = failure_event(&monitor, status);
         digest::digest(db, monitor.project_id, None, &payload, Utc::now()).await?;
 
-        // Move the window forward so the *next* missed run is reported too, rather than the
-        // monitor going quiet after one alert.
+        // Move the window forward and release the claim so the *next* missed run is reported too,
+        // rather than the monitor going quiet after one alert. The run that timed out is settled,
+        // or every later miss would read as the same timeout.
         let next_due = Schedule::parse(
             &monitor.schedule_type,
             &monitor.schedule_value,
@@ -349,12 +439,17 @@ pub async fn sweep(db: &PgPool) -> AppResult<Swept> {
         .ok()
         .and_then(|schedule| schedule.next_after(Utc::now(), &monitor.timezone));
 
-        sqlx::query("update monitors set status = $2, next_due_at = $3 where id = $1")
-            .bind(monitor.id)
-            .bind(status)
-            .bind(next_due)
-            .execute(db)
-            .await?;
+        sqlx::query(
+            "update monitors
+                set status = $2, next_due_at = $3, reported_at = null,
+                    runs_settled_at = case when $2 = 'timeout' then now() else runs_settled_at end
+              where id = $1",
+        )
+        .bind(monitor.id)
+        .bind(status)
+        .bind(next_due)
+        .execute(db)
+        .await?;
 
         if timed_out {
             swept.timed_out += 1;

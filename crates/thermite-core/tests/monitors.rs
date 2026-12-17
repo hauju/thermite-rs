@@ -172,10 +172,6 @@ async fn a_missed_run_becomes_an_issue_through_the_normal_pipeline(db: PgPool) {
 
     // One issue per monitor, not one per sweep: a job broken for a week is one thing to fix.
     make_overdue(&db, 90).await;
-    sqlx::query("update monitors set reported_at = null")
-        .execute(&db)
-        .await
-        .unwrap();
     assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
     assert_eq!(count(&db, "issues").await, 1);
     assert_eq!(count(&db, "events").await, 2);
@@ -207,6 +203,11 @@ async fn a_run_that_started_but_never_finished_is_a_timeout_not_a_miss(db: PgPoo
     )
     .await;
     sqlx::query("update monitor_checkins set created_at = now() - interval '60 minutes' where status = 'in_progress'")
+        .execute(&db)
+        .await
+        .unwrap();
+    // It began after the first run had finished.
+    sqlx::query("update monitors set runs_settled_at = now() - interval '61 minutes'")
         .execute(&db)
         .await
         .unwrap();
@@ -360,4 +361,223 @@ async fn a_check_in_alongside_an_event_is_handled_without_dropping_either(db: Pg
 
     assert_eq!(monitors::list(&db, project_id).await.unwrap().len(), 1);
     assert_eq!(count(&db, "events").await, 1);
+}
+
+/// Hourly jobs due five minutes ago, with no grace period.
+async fn overdue_jobs(db: &PgPool, jobs: i32) {
+    let project_id = create_project(db, "demo", PUBLIC_KEY).await;
+    sqlx::query(
+        "insert into monitors (project_id, slug, schedule_type, schedule_value, schedule_unit,
+                               checkin_margin_minutes, status, last_checkin_at, next_due_at)
+         select $1, 'job-' || n, 'interval', '1', 'hour', 0, 'ok',
+                now() - interval '65 minutes', now() - interval '5 minutes'
+           from generate_series(1, $2) as n",
+    )
+    .bind(project_id)
+    .bind(jobs)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+async fn last_sweep_minutes_ago(db: &PgPool, minutes: i32) {
+    sqlx::query("update monitor_sweep_state set last_sweep_at = now() - make_interval(mins => $1)")
+        .bind(minutes)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_first_sweep_records_the_time_and_reports_a_miss(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+    let recorded: bool =
+        sqlx::query_scalar("select last_sweep_at is not null from monitor_sweep_state")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(recorded);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_minute_between_sweeps_still_reports_a_miss(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    make_overdue(&db, 0).await;
+    last_sweep_minutes_ago(&db, 1).await;
+
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_outage_excuses_both_expired_and_still_open_windows(db: PgPool) {
+    overdue_jobs(&db, 2).await;
+    last_sweep_minutes_ago(&db, 10).await;
+    // The second window opened before the outage and still has five minutes left.
+    sqlx::query(
+        "update monitors set next_due_at = now() - interval '15 minutes',
+                             checkin_margin_minutes = 20 where slug = 'job-2'",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    assert_eq!(monitors::sweep(&db).await.unwrap().total(), 0);
+    let advanced: i64 = sqlx::query_scalar(
+        "select count(*) from monitors, monitor_sweep_state
+          where next_due_at = last_sweep_at + interval '1 hour'
+            and status = 'ok' and reported_at is null
+            and last_checkin_at < last_sweep_at - interval '1 hour'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(advanced, 2);
+    assert_eq!(count(&db, "events").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_deadline_before_the_last_sweep_is_still_reported(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    last_sweep_minutes_ago(&db, 4).await;
+
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+    assert_eq!(count(&db, "events").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_excused_open_run_does_not_turn_the_next_miss_into_a_timeout(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    last_sweep_minutes_ago(&db, 10).await;
+    sqlx::query("update monitors set max_runtime_minutes = 10")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into monitor_checkins (monitor_id, check_in_id, status, created_at)
+         select id, gen_random_uuid(), 'in_progress', now() - interval '12 minutes' from monitors",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+
+    assert_eq!(monitors::sweep(&db).await.unwrap().total(), 0);
+    make_overdue(&db, 1).await;
+    let swept = monitors::sweep(&db).await.unwrap();
+    assert_eq!(swept.missed, 1);
+    assert_eq!(swept.timed_out, 0);
+    assert_eq!(count(&db, "events").await, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn recovery_excuses_more_than_one_batch_before_another_replica_sweeps(db: PgPool) {
+    overdue_jobs(&db, 501).await;
+    last_sweep_minutes_ago(&db, 10).await;
+
+    let (a, b) = tokio::try_join!(monitors::sweep(&db), monitors::sweep(&db)).unwrap();
+    assert_eq!(a.total() + b.total(), 0);
+    assert_eq!(monitors::sweep(&db).await.unwrap().total(), 0);
+    let advanced: i64 = sqlx::query_scalar(
+        "select count(*) from monitors where next_due_at > now() and reported_at is null",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(advanced, 501);
+    assert_eq!(count(&db, "events").await, 0);
+}
+
+/// Opens a run of every monitor, `minutes` ago.
+async fn started(db: &PgPool, minutes: i32) {
+    sqlx::query(
+        "insert into monitor_checkins (monitor_id, check_in_id, status, created_at)
+         select id, gen_random_uuid(), 'in_progress', now() - make_interval(mins => $1)
+           from monitors",
+    )
+    .bind(minutes)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_run_longer_than_the_margin_is_not_a_miss_until_it_exceeds_its_runtime(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    started(&db, 5).await;
+    assert_eq!(monitors::sweep(&db).await.unwrap().total(), 0);
+
+    sqlx::query("update monitor_checkins set created_at = now() - interval '61 minutes'")
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(monitors::sweep(&db).await.unwrap().timed_out, 1);
+
+    // The dead run stays open. The next run never starting is a miss, not the same timeout again.
+    make_overdue(&db, 1).await;
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_crashed_run_does_not_hide_a_miss_after_a_later_run_succeeded(db: PgPool) {
+    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let config = json!({ "schedule": { "type": "interval", "value": 1, "unit": "hour" } });
+    check_in(
+        &db,
+        project_id,
+        json!({ "monitor_slug": "job", "status": "in_progress", "monitor_config": config }),
+    )
+    .await;
+    check_in(
+        &db,
+        project_id,
+        json!({ "monitor_slug": "job", "status": "ok" }),
+    )
+    .await;
+
+    make_overdue(&db, 1).await;
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_outage_excuses_a_long_run_that_was_open_when_it_began(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    // Due 90 minutes ago and started on time, so it was in its runtime when the gap began.
+    make_overdue(&db, 90).await;
+    started(&db, 90).await;
+    last_sweep_minutes_ago(&db, 40).await;
+
+    assert_eq!(monitors::sweep(&db).await.unwrap().total(), 0);
+    assert_eq!(count(&db, "events").await, 0);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_resolved_issue_reopens_while_the_job_is_still_broken(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+    sqlx::query("update issues set status = 'resolved'")
+        .execute(&db)
+        .await
+        .unwrap();
+
+    make_overdue(&db, 1).await;
+    assert_eq!(monitors::sweep(&db).await.unwrap().missed, 1);
+    let status: String = sqlx::query_scalar("select status from issues")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(status, "unresolved");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_claim_whose_sweep_died_is_taken_over(db: PgPool) {
+    overdue_jobs(&db, 1).await;
+    for (minutes, missed) in [(1, 0), (11, 1)] {
+        sqlx::query("update monitors set reported_at = now() - make_interval(mins => $1)")
+            .bind(minutes)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(monitors::sweep(&db).await.unwrap().missed, missed);
+    }
 }

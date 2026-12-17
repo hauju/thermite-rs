@@ -406,15 +406,21 @@ cron monitoring is a new *source* of events, not a second pipeline. The syntheti
 explicit fingerprint (`monitor:{slug}:{missed|timeout}`), so a job broken for a week is one issue,
 and a timeout stays distinct from a miss — they point at different bugs.
 
-Four things to preserve:
+Six things to preserve:
 
 - **An `in_progress` check-in must not advance `next_due_at`.** It says the job started, not that
   it finished; moving the window would make a job that hangs forever look punctual.
 - **`reported_at` is set in the same statement that selects an overdue monitor** (`for update skip
-  locked`), so concurrent replicas cannot both report one miss. A successful check-in clears it,
-  which is what re-arms the alert for the next failure.
-- **The sweep advances `next_due_at` past a reported failure**, so the *next* missed run is
-  reported too rather than the monitor going quiet after one alert.
+  locked`), so concurrent replicas cannot both report one miss. It is a ten-minute lease: a sweep
+  that died before reporting must not silence the monitor.
+- **The sweep advances `next_due_at` past a reported failure and clears the lease**, so the *next*
+  missed run is reported too rather than the monitor going quiet after one alert. Otherwise an
+  issue resolved while the job is still broken would never reopen.
+- **An open run within its `max_runtime` is not late**, however far past the margin. Only starts
+  after `runs_settled_at` count: a crashed run stays `in_progress` forever.
+- **A gap of more than three minutes across all replicas can hide check-ins.** Lock
+  `monitor_sweep_state` and advance every overlapping window before recording the sweep.
+  That includes runs that were open when the gap began.
 - **A check-in with no parseable schedule that names no existing monitor creates nothing.** With
   no schedule there is nothing to be late for, so the row could never alert — it would be junk
   that looks like coverage.
