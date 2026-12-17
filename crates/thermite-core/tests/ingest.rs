@@ -139,6 +139,37 @@ async fn credentials_in_the_payload_are_scrubbed_before_storage(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../migrations")]
+async fn exception_secrets_reach_neither_the_event_nor_the_issue(db: PgPool) {
+    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    let event = error_event(
+        "9ec79c33ec9942ab8353589fcb2e04dc",
+        "LoginError",
+        "failed with password=hunter2",
+    );
+    let body = envelope(json!({}), &[(json!({ "type": "event" }), event)]);
+    let response = send(
+        state(db.clone()),
+        envelope_request(project_id, PUBLIC_KEY, body),
+    )
+    .await;
+    assert_status(&response, StatusCode::OK);
+
+    let (data, title, value): (serde_json::Value, String, String) = sqlx::query_as(
+        "select e.data, i.title, i.exception_value from events e join issues i on i.id = e.issue_id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(!data.to_string().contains("hunter2"));
+    assert_eq!(
+        data["exception"]["values"][0]["value"],
+        "failed with password=[Filtered]"
+    );
+    assert_eq!(title, "LoginError: failed with password=[Filtered]");
+    assert_eq!(value, "failed with password=[Filtered]");
+}
+
+#[sqlx::test(migrations = "../../migrations")]
 async fn the_store_endpoint_scrubs_too(db: PgPool) {
     let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
     let mut event = error_event(

@@ -150,8 +150,10 @@ beyond the SDK you would have used anyway — see the [SDKs guide](/docs/guides/
   <Accordion title="Ingest tuning">
     - `THERMITE_MAX_ENVELOPE_BYTES` — hard cap on a request body, before decompression
     - `THERMITE_RATE_LIMIT_PER_MINUTE` — per-project ingest quota, events per rolling minute
-    - `THERMITE_SCRUB_FIELDS` — extra payload keys to scrub on top of the built-in denylist.
-      Scrubbing happens before the event is stored, so these values are never written.
+    - `THERMITE_SCRUB_FIELDS` — extra field names to filter in events, including assignments
+      and query parameters outside stack frame source lines. Numeric token counts are kept
+      unless explicitly listed. Thermite also filters recognizable credentials and payment
+      cards in text before storage.
   </Accordion>
   <Accordion title="Retention">
     - `THERMITE_RETENTION_DAYS` / `THERMITE_MAX_EVENTS_PER_PROJECT` — events are dropped by

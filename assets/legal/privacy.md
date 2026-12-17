@@ -78,13 +78,15 @@ We do not add anything to a report. Everything above is data your application ch
 
 ### b. What is removed before storage
 
-Crash reports routinely contain live credentials, because SDKs attach headers, cookies and form bodies by default. Thermite therefore **scrubs the payload at ingest, before it is written to the database**. Any value whose key matches one of the following is replaced with `[Filtered]`:
+Crash reports can contain live credentials in headers, cookies and form bodies. Before storing a report, Thermite replaces values under these field names with `[Filtered]`:
 
 `password`, `passwd`, `secret`, `token`, `api_key`, `authorization`, `cookie`, `session`, `credentials`, `private_key`
 
-Matching is case-insensitive, ignores hyphens and underscores, and matches substrings, so `X-Api-Key`, `apikey`, `Set-Cookie` and `access_token` are all caught. It runs recursively over the whole payload, and a matching key's value is discarded whole rather than walked into — an entire `cookies` object disappears, because every cookie in it is a credential. The self-hosted deployment option lets you extend this list with your own keys.
+Matching ignores case, hyphens and underscores and applies to substrings, so it catches `X-Api-Key`, `Set-Cookie` and `access_token`. A matching field is removed in full, even a nested `cookies` object. Self-hosters can extend the list. Numeric token counts are kept unless explicitly listed.
 
-Two honest caveats: scrubbing is **key-based**, so a secret placed in a value under an innocuous key (say, a full URL with a token in its query string) is not detected; and scrubbing is **not retroactive** — it protects data that has not been written yet, not data already stored. Configure your SDK's own `before_send` hook for anything you must never transmit in the first place.
+Thermite also checks assignments and URL query parameters for those names, except in stack frame source lines. It looks for recognizable credentials, private keys, URL passwords and payment cards in text, including source lines. Grouping fingerprints are preserved.
+
+Scrubbing can miss secrets and does not change stored reports. Use your SDK's `before_send` hook for anything you must never transmit.
 
 ### c. IP addresses
 
