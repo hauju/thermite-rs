@@ -190,8 +190,12 @@ pub async fn verify(db: &Database, token: &str) -> Result<Vec<ApiKeyEntity>, App
     };
     let keys: Vec<_> = rows.into_iter().filter(|k| k.hash == hash).collect();
     let ids: Vec<_> = keys.iter().map(|k| k.id).collect();
+    // At most one stamp a minute per key: every write is a synchronous-replication round trip
+    // under the row lock, and a burst of parallel requests with one key used to queue behind it
+    // for seconds (5.6 s on 2026-12-17).
     if let Err(e) = sqlx::query!(
-        "UPDATE api_keys SET last_used_at = NOW() WHERE id = ANY($1)",
+        "UPDATE api_keys SET last_used_at = NOW() WHERE id = ANY($1)
+           AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '1 minute')",
         &ids
     )
     .execute(&db.pool)
@@ -264,6 +268,41 @@ mod tests {
             stamped.last_used_at.is_some(),
             "verify should stamp last_used_at"
         );
+    }
+
+    #[sqlx::test]
+    async fn verify_restamps_usage_at_most_once_a_minute(pool: PgPool) {
+        let db = Database::from_pool(pool);
+        let user = seed_user(&db, "throttle").await;
+        let (token, entity) = create(&db, user, personal(&db, user).await, "CLI")
+            .await
+            .unwrap();
+        let stamp = |age_secs: f64| {
+            sqlx::query(
+                "UPDATE api_keys SET last_used_at = NOW() - make_interval(secs => $2) WHERE id = $1",
+            )
+            .bind(entity.id)
+            .bind(age_secs)
+            .execute(&db.pool)
+        };
+        let age_secs = || {
+            sqlx::query_scalar::<_, f64>(
+                "SELECT EXTRACT(EPOCH FROM NOW() - last_used_at)::float8 FROM api_keys WHERE id = $1",
+            )
+            .bind(entity.id)
+            .fetch_one(&db.pool)
+        };
+
+        stamp(30.0).await.unwrap();
+        verify(&db, &token).await.unwrap();
+        assert!(
+            age_secs().await.unwrap() >= 29.0,
+            "a recent stamp is left alone"
+        );
+
+        stamp(120.0).await.unwrap();
+        verify(&db, &token).await.unwrap();
+        assert!(age_secs().await.unwrap() < 5.0, "an old stamp is refreshed");
     }
 
     #[sqlx::test]
