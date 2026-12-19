@@ -45,7 +45,8 @@ call: exception chain, stack frames with source context, breadcrumbs, prior anal
 -> post_analysis (persist your findings on the issue) -> ack_triage. Each item carries the release
 the error came from; when it is a git SHA, check out that revision before reading code. A
 regression also carries regressed_from_release, the last known good — `git diff
-<regressed_from_release>..<release>` is the change set that reintroduced the bug. An item also
+<regressed_from_release>..<release>` is the change set that reintroduced the bug. An issue is
+one item however often it comes back; a high `reopened` count means it is flapping. An item also
 carries repo_url when the project declares one: open the pull request yourself and hand the link
 back as fix_url on post_analysis (same host as repo_url; Thermite stores the link and never calls
 it). After fixing,

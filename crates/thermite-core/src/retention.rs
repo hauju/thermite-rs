@@ -478,7 +478,9 @@ async fn enforce_quota(db: &PgPool, project_id: i64, keep: i64, batch: i64) -> A
 /// Drops acked triage notifications once they are old enough to be uninteresting.
 ///
 /// Unacked rows are never touched, however old: an unacked notification is work nobody has done, and
-/// silently discarding it would lose the only record that an issue was never looked at.
+/// silently discarding it would lose the only record that an issue was never looked at. An acked one
+/// whose alert delivery has begun stays until that settles, since it may owe the message for others,
+/// or until the backlog floor has passed it and it can no longer be sent.
 async fn sweep_notifications(db: &PgPool, batch: i64) -> AppResult<u64> {
     let mut deleted = 0;
 
@@ -488,8 +490,12 @@ async fn sweep_notifications(db: &PgPool, batch: i64) -> AppResult<u64> {
               where id in (
                     select id from notifications
                      where acked_at is not null and acked_at < now() - interval '30 days'
+                       and (alerted_at is not null or alert_failed_at is not null
+                            or (alert_lease_until is null and alert_next_attempt_at is null)
+                            or created_at < (select backlog_floor from alert_state))
                      order by id
                      limit $1
+                     for update skip locked
               )",
         )
         .bind(batch)

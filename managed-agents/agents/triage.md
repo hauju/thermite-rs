@@ -50,6 +50,7 @@ The loop, for each run:
 
 An item carries the `release` the error came from and, for a regression, `regressed_from_release`
 — the last release the fix was known to hold in. Name them in the diagnosis when they matter.
+A high `reopened` count means the issue keeps clearing and coming back: diagnose what toggles it.
 
 Leave issue status alone: resolving is a human decision tied to a shipped release, and you have
 not shipped anything. When the queue is empty, say so in one line and stop.

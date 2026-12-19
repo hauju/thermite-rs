@@ -6,6 +6,14 @@
 //! triage run takes 12 would otherwise hand the same issue to the next tick; with a lease the row
 //! stays invisible until the lease expires, and an agent that dies mid-diagnosis releases its work
 //! automatically instead of stranding it.
+//!
+//! The outbox holds a row per reopen, because the counts of regressions read it. The queue shows
+//! one item per *issue*: its newest unacked row, speaking for the older ones. So an alert that
+//! flaps all night is one piece of work, and never two agents' at once.
+//!
+//! That item's id is also the record of what its holder was shown: acking it settles the issue's
+//! rows up to that id and no later one. Rows of one issue are inserted under a lock on the issue,
+//! so ids say what was visible. `created_at` does not: it is when the ingest transaction began.
 
 use super::OrgId;
 use axum::Json;
@@ -27,7 +35,12 @@ const DEFAULT_LEASE_SECONDS: i64 = 900;
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct TriageItem {
     pub id: i64,
+    /// `regression` as soon as the issue has come back, even if nobody triaged it when it was new.
     pub kind: String,
+    /// How often the issue was resolved and came back while this item waited. High means it is
+    /// flapping: look for what toggles it, not for what broke once.
+    pub reopened: i64,
+    /// When the issue started waiting, not when it last came back.
     pub created_at: DateTime<Utc>,
     pub claimed_at: Option<DateTime<Utc>>,
     pub lease_until: Option<DateTime<Utc>>,
@@ -63,7 +76,12 @@ pub struct TriageItem {
 /// Columns shared by peek and claim. Both join through to the issue so a caller has enough to act
 /// on without a second round trip.
 const TRIAGE_COLUMNS: &str = "
-    n.id, n.kind, n.created_at, n.claimed_at, n.lease_until,
+    n.id, n.kind, n.claimed_at, n.lease_until,
+    (select count(*) from notifications o
+      where o.issue_id = n.issue_id and o.id < n.id and o.acked_at is null) as reopened,
+    (select min(o.created_at) from notifications o
+      where o.issue_id = n.issue_id and o.id <= n.id
+        and (o.id = n.id or o.acked_at is null)) as created_at,
     i.id as issue_id, i.project_id, p.slug as project_slug,
     i.title, i.culprit, i.level, i.times_seen, i.first_seen, i.last_seen,
     p.repo_url,
@@ -136,11 +154,14 @@ pub async fn pending_items(
            join issues   i on i.id = n.issue_id
            join projects p on p.id = n.project_id
           where n.acked_at is null and p.org_id = $5
-            and (n.lease_until is null or n.lease_until < now())
+            and not exists (
+                select from notifications o
+                 where o.issue_id = n.issue_id and o.acked_at is null
+                   and (o.id > n.id or o.lease_until >= now()))
             and ($1::text is null or p.slug = $1)
             and ($2::text is null or n.kind = $2)
             and ($3::text is null or i.level = $3)
-          order by n.created_at
+          order by created_at
           limit $4"
     )))
     .bind(project)
@@ -175,7 +196,10 @@ pub struct ClaimRequest {
 /// Atomically takes up to `limit` items off the queue.
 ///
 /// `for update skip locked` is what makes this safe to call from several agents at once: each
-/// transaction takes a disjoint set rather than blocking on the same rows.
+/// transaction takes a disjoint set rather than blocking on the same rows. The row locked and
+/// checked is the issue's *oldest*, which every claimant agrees on while new ones arrive. The lease
+/// then goes on all of them, and any live one keeps the issue hidden: an overtaken agent acking or
+/// releasing the rows it was given does not free the issue from under the next one.
 pub async fn claim(
     axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
@@ -198,32 +222,42 @@ pub async fn claim_items(
         .clamp(30, 24 * 3600);
 
     let items: Vec<TriageItem> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "with claimed as (
-             update notifications
+        "with oldest as (
+             select n.id, n.issue_id
+               from notifications n
+               join issues i on i.id = n.issue_id
+               join projects p on p.id = n.project_id
+              where n.acked_at is null and p.org_id = $7
+                and (n.lease_until is null or n.lease_until < now())
+                and not exists (
+                    select from notifications o
+                     where o.issue_id = n.issue_id and o.acked_at is null
+                       and (o.id < n.id or o.lease_until >= now()))
+                and ($1::text is null or p.slug = $1)
+                and ($2::text is null or $2 = (
+                    select o.kind from notifications o
+                     where o.issue_id = n.issue_id and o.acked_at is null
+                     order by o.id desc limit 1))
+                and ($3::text is null or i.level = $3)
+              order by (select min(o.created_at) from notifications o
+                         where o.issue_id = n.issue_id and o.acked_at is null)
+              limit $4
+              for update of n skip locked
+         ), claimed as (
+             update notifications n
                 set claimed_at  = now(),
                     claimed_by  = $5,
                     lease_until = now() + make_interval(secs => $6)
-              where id in (
-                    select n.id
-                      from notifications n
-                      join issues i on i.id = n.issue_id
-                      join projects p on p.id = n.project_id
-                     where n.acked_at is null and p.org_id = $7
-                       and (n.lease_until is null or n.lease_until < now())
-                       and ($1::text is null or p.slug = $1)
-                       and ($2::text is null or n.kind = $2)
-                       and ($3::text is null or i.level = $3)
-                     order by n.created_at
-                     limit $4
-                     for update of n skip locked
-              )
-             returning *
+               from oldest
+              where n.issue_id = oldest.issue_id and n.acked_at is null
+             returning n.*
          )
          select {TRIAGE_COLUMNS}
            from claimed n
            join issues   i on i.id = n.issue_id
            join projects p on p.id = n.project_id
-          order by n.created_at"
+          where not exists (select from claimed o where o.issue_id = n.issue_id and o.id > n.id)
+          order by created_at"
     )))
     .bind(&request.project)
     .bind(&request.kind)
@@ -246,6 +280,9 @@ pub struct AckResponse {
 
 /// Marks a notification done. Idempotent: acking twice returns the original timestamp rather than
 /// failing, because an agent that crashes after acking will retry.
+///
+/// Takes the issue's older rows with it. Later ones stay: an issue that came back while the agent
+/// was working is news it has not seen, and may already be another agent's.
 pub async fn ack(
     axum::Extension(org): axum::Extension<OrgId>,
     State(state): State<ThermiteState>,
@@ -257,10 +294,18 @@ pub async fn ack(
 /// Shared with the MCP `ack_triage` tool.
 pub async fn ack_item(db: &PgPool, org: OrgId, id: i64) -> AppResult<AckResponse> {
     let row: Option<(i64, DateTime<Utc>)> = sqlx::query_as(
-        "update notifications
-            set acked_at = coalesce(acked_at, now())
-          where id = $1 and project_id in (select id from projects where org_id = $2)
-          returning id, acked_at",
+        "with item as (
+             select id, issue_id from notifications
+              where id = $1 and project_id in (select id from projects where org_id = $2)
+         ), acked as (
+             update notifications n
+                set acked_at = coalesce(n.acked_at, now())
+               from item
+              where n.id = item.id
+                 or (n.issue_id = item.issue_id and n.id < item.id and n.acked_at is null)
+             returning n.id, n.acked_at
+         )
+         select id, acked_at from acked where id = $1",
     )
     .bind(id)
     .bind(org.0)
@@ -280,16 +325,21 @@ pub async fn release(
     Path(id): Path<i64>,
 ) -> AppResult<Json<TriageItem>> {
     let item: Option<TriageItem> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "with released as (
-             update notifications
-                set claimed_at = null, claimed_by = null, lease_until = null
+        "with item as (
+             select id, issue_id from notifications
               where id = $1 and project_id in (select id from projects where org_id = $2) and acked_at is null
-             returning *
+         ), released as (
+             update notifications n
+                set claimed_at = null, claimed_by = null, lease_until = null
+               from item
+              where n.issue_id = item.issue_id and n.id <= item.id and n.acked_at is null
+             returning n.*
          )
          select {TRIAGE_COLUMNS}
            from released n
            join issues   i on i.id = n.issue_id
-           join projects p on p.id = n.project_id"
+           join projects p on p.id = n.project_id
+          where n.id = $1"
     )))
     .bind(id).bind(org.0)
     .fetch_optional(&state.db)

@@ -261,7 +261,8 @@ a crash in between.
 **One row per issue, never per event.** A deploy that breaks something produces one unit of work,
 not one per occurrence. SDK retries queue nothing. Two kinds are emitted: `new_issue` the first time
 a fingerprint appears, and `regression` when a resolved issue starts happening again (which also
-reopens it). Ignoring an issue stops it coming back — that's what ignoring means.
+reopens it). Ignoring an issue stops it coming back — that's what ignoring means. An issue that
+keeps reopening stays one item, with `reopened` counting how often it came back while it waited.
 
 ### Claims carry a lease
 
@@ -318,7 +319,8 @@ THERMITE_ALERT_WEBHOOK=https://example.com/hooks/thermite # one JSON POST per al
 
 Alerts ride the same outbox the triage queue reads: one row per **new issue** or **regression**,
 written in the ingest transaction, so an error storm is one email rather than a thousand and a crash
-cannot lose the notification. The delivery loop polls every minute and marks a row delivered only
+cannot lose the notification. After an issue's first return, further ones within the hour are
+held and share the next alert, not dropped. The delivery loop polls every minute and marks a row delivered only
 after every configured channel succeeded — at-least-once, so an unreachable receiver means a retry,
 never a lost alert. An agent acking its triage work does not silence the human alert; the two
 consumers are independent.

@@ -348,7 +348,14 @@ without it, although it never uses the method.
 
 Thermite never calls a model. `digest()` writes a `notifications` row **in the same transaction** as
 the issue — the outbox pattern, so there is no window where an issue exists but nothing knows to look
-at it. One row per *issue*, never per event, so an error storm is one unit of work.
+at it. One row per new issue or reopen, never per event, so an error storm is one unit of work.
+
+**The queue shows one item per issue**, however many rows it has: the newest unacked one, with the
+older ones counted as `reopened`. Keep the rows themselves, because regression counts and alerting
+read them. A claim locks the oldest row and leases them all, and later rows stay hidden meanwhile, or
+a flapping alert would put two agents on one issue. An ack covers rows up to the id it names, since
+an issue that came back during the work is news the agent has not seen. Never decide that by
+`created_at`: it is when the ingest transaction began, so a row can commit late with an early time.
 
 Agents claim work with a **lease**, not a flag: a `/loop` firing every 10 minutes while a triage run
 takes 12 would otherwise re-diagnose the same issue. An agent that dies releases its work when the
@@ -511,6 +518,11 @@ starts clean. Boot warns if either environment default is set and `instance` has
   alert once, not N times; failures back off exponentially and dead-letter after 10 attempts with
   a loud log line, instead of a poison row blocking the queue head forever. SMTP sends are capped
   at 30s so a hung host cannot silently stop all alerting.
+- **A delivered regression alert holds the next one for an hour** (`alerts::FLAP_MINUTES`). Only a
+  regression alert starts the clock, so the first failed fix is always told at once. Held rows are
+  delayed and share the next alert, never dropped, and a row in retry neither waits nor holds up a
+  newer one. A row's first claim folds the held rows it saw into it, and it alone owes the message
+  from then on; never work out that set again on a retry. A new-issue alert folds nothing.
 - **Eligibility starts at the durable backlog floor** (`alert_state.backlog_floor`, recorded when
   alerting is first enabled) — not a rolling window. Enabling alerting on an old instance must not
   flood the recipient, but an outage longer than any fixed window must lose nothing.

@@ -128,6 +128,179 @@ async fn a_resolved_issue_that_returns_queues_a_regression_and_reopens(db: PgPoo
     assert_eq!(status, "unresolved", "a regression should reopen the issue");
 }
 
+/// Resolves the issue and lets it happen again, `times` over: an alert that keeps flapping.
+async fn reopen(db: &PgPool, project_id: i64, times: std::ops::Range<u32>) {
+    for n in times {
+        sqlx::query("update issues set status = 'resolved'")
+            .execute(db)
+            .await
+            .unwrap();
+        ingest_error(
+            db,
+            project_id,
+            &format!("{n:032x}"),
+            "ValueError",
+            "bad input",
+        )
+        .await;
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_flapping_issue_is_one_item_for_one_agent(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    reopen(&db, project_id, 10..13).await;
+
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["kind"], json!("regression"));
+    assert_eq!(pending[0]["reopened"], json!(3));
+    for (kind, count) in [("regression", 1), ("new_issue", 0)] {
+        let uri = format!("/api/v1/triage/pending?kind={kind}");
+        let filtered = json_of(&db, get(&uri), StatusCode::OK).await;
+        assert_eq!(filtered.as_array().unwrap().len(), count, "{kind}");
+    }
+
+    let claimed = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert_eq!(claimed.as_array().unwrap().len(), 1);
+    assert_eq!(claimed[0]["reopened"], json!(3));
+
+    // A reopen during the claim must not hand the issue to a second agent.
+    reopen(&db, project_id, 13..14).await;
+    let second = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert!(second.as_array().unwrap().is_empty());
+    let issues = json_of(&db, get("/api/v1/projects/demo/issues"), StatusCode::OK).await;
+    assert_eq!(issues[0]["triage"], json!("claimed"));
+
+    // Every reopen still counts as one: folding is the queue's view, not a loss of history.
+    let stats = json_of(&db, get("/api/v1/projects/demo/stats"), StatusCode::OK).await;
+    assert_eq!(stats["totals"]["regressions"], json!(4));
+}
+
+/// The agent resolves, the issue comes back, the agent acks: it never saw that last reopen.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_ack_covers_only_what_happened_before_the_claim(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    reopen(&db, project_id, 10..12).await;
+
+    let claimed = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    let ack = format!("/api/v1/triage/{}/ack", claimed[0]["id"]);
+    reopen(&db, project_id, 12..13).await;
+    json_of(&db, post(&ack, json!({})), StatusCode::OK).await;
+
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["kind"], json!("regression"));
+    assert_eq!(pending[0]["reopened"], json!(0));
+
+    // Retrying the old ack must not swallow the new work either.
+    json_of(&db, post(&ack, json!({})), StatusCode::OK).await;
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+}
+
+/// `created_at` is when the ingest transaction began, so a slow one can commit after the claim
+/// carrying an earlier time. The agent still never saw it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_ack_keeps_a_reopen_that_committed_late(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    let claimed = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+
+    reopen(&db, project_id, 10..11).await;
+    sqlx::query("update notifications set created_at = now() - interval '1 hour'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let ack = format!("/api/v1/triage/{}/ack", claimed[0]["id"]);
+    json_of(&db, post(&ack, json!({})), StatusCode::OK).await;
+
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+}
+
+/// Agent A overruns its lease, the issue reopens and B takes it over. A's late ack speaks only
+/// for what A saw, and leaves B's claim standing.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_late_ack_does_not_take_the_next_agents_work(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    let a = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+
+    reopen(&db, project_id, 10..11).await;
+    let expire =
+        || sqlx::query("update notifications set lease_until = now() - interval '1 second'");
+    expire().execute(&db).await.unwrap();
+    let b = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert_eq!(b.as_array().unwrap().len(), 1);
+
+    let ack = format!("/api/v1/triage/{}/ack", a[0]["id"]);
+    json_of(&db, post(&ack, json!({})), StatusCode::OK).await;
+    let third = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert!(third.as_array().unwrap().is_empty(), "B still holds it");
+
+    // B dies. Its work is still there.
+    expire().execute(&db).await.unwrap();
+    let retaken = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert_eq!(retaken[0]["id"], b[0]["id"]);
+}
+
+/// The same handover, but A gives up instead of acking.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_late_release_does_not_free_the_next_agents_work(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    let a = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    reopen(&db, project_id, 10..11).await;
+    sqlx::query("update notifications set lease_until = now() - interval '1 second'")
+        .execute(&db)
+        .await
+        .unwrap();
+    json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+
+    let release = format!("/api/v1/triage/{}/release", a[0]["id"]);
+    json_of(&db, post(&release, json!({})), StatusCode::OK).await;
+
+    let third = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert!(third.as_array().unwrap().is_empty(), "B still holds it");
+    let issues = json_of(&db, get("/api/v1/projects/demo/issues"), StatusCode::OK).await;
+    assert_eq!(issues[0]["triage"], json!("claimed"));
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn releasing_a_flapping_issue_frees_it_at_once(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    reopen(&db, project_id, 10..12).await;
+
+    let claimed = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    let release = format!("/api/v1/triage/{}/release", claimed[0]["id"]);
+    json_of(&db, post(&release, json!({})), StatusCode::OK).await;
+
+    let again = json_of(&db, post("/api/v1/triage/claim", json!({})), StatusCode::OK).await;
+    assert_eq!(again[0]["id"], claimed[0]["id"]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn retrying_an_unclaimed_ack_keeps_later_work(db: PgPool) {
+    let project_id = setup(&db).await;
+    ingest_error(&db, project_id, &"1".repeat(32), "ValueError", "bad input").await;
+    reopen(&db, project_id, 10..12).await;
+
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    let ack = format!("/api/v1/triage/{}/ack", pending[0]["id"]);
+    json_of(&db, post(&ack, json!({})), StatusCode::OK).await;
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    assert!(pending.as_array().unwrap().is_empty());
+
+    reopen(&db, project_id, 12..13).await;
+    json_of(&db, post(&ack, json!({})), StatusCode::OK).await;
+    let pending = json_of(&db, get("/api/v1/triage/pending"), StatusCode::OK).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_ignored_issue_stays_ignored_and_queues_nothing(db: PgPool) {
     let project_id = setup(&db).await;

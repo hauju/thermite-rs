@@ -55,6 +55,7 @@ about, it can be down at the same time.
 | A repeated notification | Nothing, it is recognised as the same event |
 | The last alert of the group clears | The issue is resolved, by "Alertmanager" in its history |
 | The alert fires again later | A regression: the issue reopens, alerts and queues for triage |
+| It keeps clearing and firing | Still one triage item; after the first return, alerts are held to one an hour |
 
 Group by what you would fix in one go, and leave out labels such as `pod`: every new pod name would
 open another issue. `group_by: ['...']` does exactly that.

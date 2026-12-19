@@ -153,6 +153,272 @@ async fn a_regression_is_offered_again(db: PgPool) {
     assert_eq!(claimed[0].issue_id, issue_id);
 }
 
+/// Resolves the issue and lets it happen again.
+async fn reopen(db: &PgPool, project_id: i64, n: u32) {
+    sqlx::query("update issues set status = 'resolved'")
+        .execute(db)
+        .await
+        .unwrap();
+    ingest(
+        db,
+        project_id,
+        error_event(&format!("{n:032x}"), "ValueError", "boom"),
+    )
+    .await;
+}
+
+/// Claims the one alert on offer and delivers it.
+async fn deliver(db: &PgPool) -> alerts::Alert {
+    let mut claimed = alerts::claim(db, 50, true).await.unwrap();
+    assert_eq!(claimed.len(), 1);
+    let alert = claimed.remove(0);
+    alerts::mark_channel(db, alert.id, Channel::Email)
+        .await
+        .unwrap();
+    alerts::mark_alerted(db, alert.id).await.unwrap();
+    alert
+}
+
+async fn pass_an_hour(db: &PgPool) {
+    sqlx::query(
+        "update notifications
+            set alerted_at = alerted_at - interval '61 minutes',
+                alert_email_at = alert_email_at - interval '61 minutes'",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_flapping_issue_alerts_once_an_hour_and_is_never_dropped(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    assert_eq!(deliver(&db).await.kind, "new_issue");
+
+    // The first return is news and goes out at once. The next ones wait.
+    reopen(&db, project_id, 2).await;
+    assert_eq!(deliver(&db).await.kind, "regression");
+    for n in 3..6 {
+        reopen(&db, project_id, n).await;
+    }
+    assert!(alerts::claim(&db, 50, true).await.unwrap().is_empty());
+
+    // Then one alert speaks for all three.
+    pass_an_hour(&db).await;
+    assert_eq!(deliver(&db).await.kind, "regression");
+    pass_an_hour(&db).await;
+    assert!(alerts::claim(&db, 50, true).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_reopen_after_the_claim_still_alerts(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+
+    let first = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    reopen(&db, project_id, 2).await;
+    assert!(alerts::claim(&db, 50, true).await.unwrap().is_empty());
+    alerts::mark_alerted(&db, first.id).await.unwrap();
+
+    assert_eq!(deliver(&db).await.kind, "regression");
+}
+
+/// A webhook that is down retries on its own schedule. It must not hold back the email about
+/// the next reopen, and that email must not hold back the webhook's retry.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_broken_channel_does_not_hold_back_the_next_alert(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+
+    let first = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    alerts::mark_channel(&db, first.id, Channel::Email)
+        .await
+        .unwrap();
+    alerts::record_failure(&db, first.id, 10).await.unwrap();
+
+    reopen(&db, project_id, 2).await;
+    assert_eq!(deliver(&db).await.kind, "regression");
+
+    expire_holds(&db).await;
+    let retry = alerts::claim(&db, 50, true).await.unwrap();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].id, first.id);
+}
+
+/// New and already back before the first poll: the new-issue alert does not say the fix failed.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_new_issue_alert_does_not_speak_for_its_regression(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    reopen(&db, project_id, 2).await;
+
+    assert_eq!(deliver(&db).await.kind, "new_issue");
+    assert_eq!(deliver(&db).await.kind, "regression");
+}
+
+/// `created_at` is when the ingest transaction began, so a slow one can commit during delivery
+/// carrying a time from before the claim. The message did not include it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_reopen_that_committed_during_delivery_still_alerts(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    deliver(&db).await;
+    reopen(&db, project_id, 2).await;
+
+    let sent = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    reopen(&db, project_id, 3).await;
+    sqlx::query("update notifications set created_at = (select backlog_floor from alert_state)")
+        .execute(&db)
+        .await
+        .unwrap();
+    alerts::mark_alerted(&db, sent.id).await.unwrap();
+
+    pass_an_hour(&db).await;
+    assert_eq!(deliver(&db).await.kind, "regression");
+}
+
+/// The retry sends only the webhook, so the email still owes the reader the later reopen.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_retried_channel_does_not_settle_a_later_reopen(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    deliver(&db).await;
+
+    reopen(&db, project_id, 2).await;
+    let partial = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    alerts::mark_channel(&db, partial.id, Channel::Email)
+        .await
+        .unwrap();
+    alerts::record_failure(&db, partial.id, 1).await.unwrap();
+    reopen(&db, project_id, 3).await;
+
+    // Requeued by a person, which also clears the attempt count.
+    assert!(alerts::retry(&db, ORG, partial.id).await.unwrap());
+    let retried = alerts::claim(&db, 50, true).await.unwrap();
+    assert_eq!(retried.len(), 1);
+    assert_eq!(retried[0].id, partial.id);
+    alerts::mark_alerted(&db, retried[0].id).await.unwrap();
+
+    pass_an_hour(&db).await;
+    assert!(deliver(&db).await.id > partial.id);
+}
+
+/// One message spoke for three reopens. Its webhook failing must not split them up again and
+/// repeat the email.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_retry_still_speaks_for_the_reopens_it_covered(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    for n in 1..3 {
+        reopen(&db, project_id, n).await;
+        deliver(&db).await;
+    }
+    for n in 3..6 {
+        reopen(&db, project_id, n).await;
+    }
+    pass_an_hour(&db).await;
+
+    let sent = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    alerts::mark_channel(&db, sent.id, Channel::Email)
+        .await
+        .unwrap();
+    alerts::record_failure(&db, sent.id, 10).await.unwrap();
+    expire_holds(&db).await;
+    assert_eq!(deliver(&db).await.id, sent.id);
+
+    pass_an_hour(&db).await;
+    assert!(alerts::claim(&db, 50, true).await.unwrap().is_empty());
+}
+
+/// A worker overruns its lease and a replacement takes the row over. The first one can still
+/// settle it with a message that predates the latest reopen, so the takeover must not fold that in.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_taken_over_alert_folds_in_nothing_new(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    deliver(&db).await;
+    reopen(&db, project_id, 2).await;
+
+    let first = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    reopen(&db, project_id, 3).await;
+    sqlx::query(
+        "update notifications set alert_lease_until = now() - interval '1 second' where id = $1",
+    )
+    .bind(first.id)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(alerts::claim(&db, 50, true).await.unwrap()[0].id, first.id);
+    alerts::mark_alerted(&db, first.id).await.unwrap();
+
+    assert!(deliver(&db).await.id > first.id);
+}
+
+/// A retry and a newer reopen can be in one batch. Settling one must leave the other alone.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_retry_does_not_settle_an_alert_claimed_beside_it(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    deliver(&db).await;
+    reopen(&db, project_id, 2).await;
+    let failed = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    alerts::record_failure(&db, failed.id, 10).await.unwrap();
+    reopen(&db, project_id, 3).await;
+    expire_holds(&db).await;
+
+    let batch = alerts::claim(&db, 50, true).await.unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0].id, failed.id);
+    alerts::mark_alerted(&db, batch[0].id).await.unwrap();
+    let settled: bool =
+        sqlx::query_scalar("select alerted_at is not null from notifications where id = $1")
+            .bind(batch[1].id)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert!(!settled);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_requested_retry_does_not_wait_for_the_flap_window(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+    reopen(&db, project_id, 1).await;
+    deliver(&db).await;
+    reopen(&db, project_id, 2).await;
+    let failed = alerts::claim(&db, 50, true).await.unwrap().remove(0);
+    alerts::record_failure(&db, failed.id, 1).await.unwrap();
+    reopen(&db, project_id, 3).await;
+    deliver(&db).await;
+
+    assert!(alerts::retry(&db, ORG, failed.id).await.unwrap());
+    assert_eq!(deliver(&db).await.id, failed.id);
+}
+
+/// A row from before alerting was enabled is never sent, so nothing may wait for it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_alert_does_not_wait_for_one_from_before_the_floor(db: PgPool) {
+    let project_id = alert_project(&db).await;
+    reopen(&db, project_id, 1).await;
+    sqlx::query("update notifications set created_at = now() - interval '2 days'")
+        .execute(&db)
+        .await
+        .unwrap();
+    alerts::ensure_backlog_floor(&db).await.unwrap();
+
+    reopen(&db, project_id, 2).await;
+    assert_eq!(deliver(&db).await.kind, "regression");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_agent_acking_its_triage_work_does_not_silence_the_alert(db: PgPool) {
     let project_id = alert_project(&db).await;

@@ -289,6 +289,30 @@ async fn acked_triage_items_are_dropped_but_unacked_ones_are_never_touched(db: P
     );
 }
 
+/// The two consumers are independent: an old ack must not delete an alert still being retried.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_acked_item_stays_until_its_alert_is_settled(db: PgPool) {
+    let project_id = create_project(&db, "demo", PUBLIC_KEY).await;
+    ingest_aged(&db, project_id, 'a', 1, 1).await;
+    sqlx::query(
+        "update notifications set acked_at = now() - interval '60 days',
+                alert_attempts = 1, alert_next_attempt_at = now()",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    let swept = sweep(&db, &policy(Some(90), None)).await.unwrap();
+    assert_eq!(swept.notifications, 0);
+
+    // Alerting was switched off since, so the floor moved past it and nobody will ever send it.
+    sqlx::query("insert into alert_state (id, backlog_floor) values (1, now())")
+        .execute(&db)
+        .await
+        .unwrap();
+    let swept = sweep(&db, &policy(Some(90), None)).await.unwrap();
+    assert_eq!(swept.notifications, 1);
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_recently_acked_item_is_kept(db: PgPool) {
     let project_id = create_project(&db, "demo", PUBLIC_KEY).await;

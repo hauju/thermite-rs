@@ -1275,7 +1275,7 @@ async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
     let setup = call(
         4,
         "setup_project",
-        serde_json::json!({ "slug": "acme", "repo_url": repo }),
+        serde_json::json!({ "slug": "acme", "repo_url": repo.replace("https", "HTTPS") }),
     );
     let (_, _, body) = mcp_call(&base, &token, Some(&session), setup).await;
     assert_eq!(
@@ -1294,6 +1294,7 @@ async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
     for bad in [
         "git@git.example.com:acme/shop.git",
         "https://me:secret@git.example.com/acme/shop",
+        "https://git.example.com/acme/shop?access_token=secret",
     ] {
         let setup = call(
             6,

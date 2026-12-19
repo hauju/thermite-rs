@@ -639,7 +639,7 @@ impl McpTools {
         // Checked before anything is created, so a bad URL does not leave a project behind.
         let repo_url = repo_url.filter(|url| !url.trim().is_empty());
         if let Some(url) = &repo_url
-            && let Err(error) = admin::check_repo_url(url.trim())
+            && let Err(error) = admin::parse_repo_url(url.trim())
         {
             return present::<()>(Err(error));
         }
@@ -1011,7 +1011,7 @@ impl McpTools {
     }
 
     #[tool(
-        description = "See which issues are waiting for triage without taking them. Use claim_triage to actually pick work up."
+        description = "See which issues are waiting for triage without taking them: one item per issue, with `reopened` counting how often it came back while waiting. Use claim_triage to actually pick work up."
     )]
     pub async fn pending_triage(
         &self,
@@ -1038,7 +1038,7 @@ impl McpTools {
     }
 
     #[tool(
-        description = "Take issues off the triage queue. Claimed items are hidden from other agents until the lease expires, so the same issue is not diagnosed twice. Each item carries the release the error came from — check out that revision before reading the code. A regression also carries regressed_from_release, the release the fix was verified against: `git diff <regressed_from_release>..<release>` is the change set that reintroduced the bug. Call ack_triage when done."
+        description = "Take issues off the triage queue. Claimed items are hidden from other agents until the lease expires, so the same issue is not diagnosed twice. Each item carries the release the error came from — check out that revision before reading the code. A regression also carries regressed_from_release, the release the fix was verified against: `git diff <regressed_from_release>..<release>` is the change set that reintroduced the bug. `reopened` counts how often the issue came back while the item waited; a high count means it is flapping. Call ack_triage when done."
     )]
     pub async fn claim_triage(
         &self,
@@ -1079,7 +1079,7 @@ impl McpTools {
     }
 
     #[tool(
-        description = "Mark a claimed triage item done so it is not handed out again. Idempotent."
+        description = "Mark a claimed triage item done so it is not handed out again. Covers every reopen up to the one you were given; if the issue came back since, that is queued as a new item. Idempotent."
     )]
     pub async fn ack_triage(
         &self,

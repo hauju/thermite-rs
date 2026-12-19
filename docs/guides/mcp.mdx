@@ -124,6 +124,9 @@ that actually crashed, writes its findings back, and acknowledges the item.
     while a run takes 12 does not re-diagnose the same bug, and an agent that dies releases its
     work.
 
+    An issue is one item however often it comes back. `reopened` counts the returns while it
+    waited; a high count means it is flapping, so look for what toggles it.
+
     Each item carries the `release` the error came from. When that is a git SHA, check out that
     revision first: diagnosing against `main` produces confident, wrong answers.
   </Step>
@@ -141,7 +144,8 @@ that actually crashed, writes its findings back, and acknowledges the item.
     reasoned against. Without this the work is lost when the run ends.
   </Step>
   <Step title="ack_triage">
-    Marks the item done so it is not handed out again. Idempotent.
+    Marks the item done so it is not handed out again. Idempotent. If the issue came back after
+    you claimed it, that return is queued as a new item.
   </Step>
 </Steps>
 

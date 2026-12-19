@@ -6,7 +6,7 @@
 //! (email, a webhook) is the application's business, which is why nothing here touches SMTP or
 //! HTTP.
 //!
-//! Four properties, each the answer to a way alerts used to be lost or multiplied:
+//! Five properties, each the answer to a way alerts used to be lost or multiplied:
 //!
 //! - **At-least-once**: a row is fully marked only after every configured channel succeeded, so a
 //!   crash in between re-sends rather than losing the alert.
@@ -17,6 +17,8 @@
 //!   behind it forever.
 //! - **A lease** (`alert_lease_until`, the triage queue's pattern): with N replicas, exactly one
 //!   delivers a given row per interval instead of all N.
+//! - **An hour between alerts about one flapping issue** (`FLAP_MINUTES`): the first reopen is
+//!   told at once, later ones wait and share the next alert. They are delayed, never dropped.
 //!
 //! Eligibility starts at a durable **backlog floor** — the moment alerting was first enabled —
 //! not a rolling window: enabling alerting on a months-old instance must not flood the recipient,
@@ -31,6 +33,10 @@ use crate::error::AppResult;
 /// How long a claim suppresses rival deliverers. Long enough for a slow SMTP conversation, short
 /// enough that a crashed replica's work is retaken promptly.
 const LEASE_MINUTES: i64 = 5;
+
+/// How long after telling someone an issue came back before telling them again. Only a regression
+/// alert starts this clock, so the first time a fix does not hold is always reported immediately.
+const FLAP_MINUTES: i64 = 60;
 
 /// Everything an alert message needs, joined in one query.
 #[derive(Debug, sqlx::FromRow)]
@@ -111,27 +117,58 @@ pub async fn advance_floor_while_unconfigured(
 /// configured (`globally_configured` false), only projects with their own routing override are
 /// claimed, so rows nobody could deliver are not burned through the attempt counter. A claimed
 /// row the caller never resolves (crash, hang) is re-offered when its lease expires.
+///
+/// A row not yet tried also waits for an older untried one of the same issue, and for the flap
+/// window. A *retry* waits for neither and holds nobody up: a dead webhook must not delay the
+/// email about the next reopen. Rows below the floor are never sent, so nothing waits for them.
+///
+/// The first claim of a regression folds the issue's held rows into it, for good: their
+/// `alerted_at` is set here because from now on the claimed row alone owes the message, through
+/// every retry and the dead-letter. A reopen that arrives later was not in the message and gets
+/// its own, even if the lease expires: the first claimer may yet settle the row with its older
+/// message. A new issue folds nothing, since its message does not say that a fix failed.
 pub async fn claim(db: &PgPool, limit: i64, globally_configured: bool) -> AppResult<Vec<Alert>> {
     let alerts: Vec<Alert> = sqlx::query_as(
-        "with claimed as (
+        "with due as (
+             select n.id,
+                    n.kind = 'regression' and n.alert_lease_until is null
+                        and n.alert_attempts = 0 and n.alert_next_attempt_at is null as folds
+               from notifications n
+               join projects p on p.id = n.project_id
+              where n.alerted_at is null
+                and n.alert_failed_at is null
+                and (n.alert_lease_until is null or n.alert_lease_until < now())
+                and (n.alert_next_attempt_at is null or n.alert_next_attempt_at <= now())
+                and n.created_at >= coalesce(
+                        (select backlog_floor from alert_state), 'infinity')
+                and (n.alert_attempts > 0 or n.alert_next_attempt_at is not null or not exists (
+                        select from notifications o
+                         where o.issue_id = n.issue_id and o.id <> n.id
+                           and ((o.kind = 'regression'
+                                 and greatest(o.alert_email_at, o.alert_webhook_at)
+                                     > now() - make_interval(mins => $4))
+                             or (o.id < n.id and o.alerted_at is null
+                                 and o.alert_failed_at is null
+                                 and o.alert_attempts = 0 and o.alert_next_attempt_at is null
+                                 and o.created_at >= (select backlog_floor from alert_state)))))
+                and exists (select from organization_members where org_id = p.org_id)
+                and (($3 and p.org_id = 1) or p.alert_email is not null or p.alert_webhook is not null)
+              order by n.created_at
+              limit $1
+              for update of n skip locked
+         ), claimed as (
              update notifications
                 set alert_lease_until = now() + make_interval(secs => $2)
-              where id in (
-                    select n.id from notifications n
-                      join projects p on p.id = n.project_id
-                     where n.alerted_at is null
-                       and n.alert_failed_at is null
-                       and (n.alert_lease_until is null or n.alert_lease_until < now())
-                       and (n.alert_next_attempt_at is null or n.alert_next_attempt_at <= now())
-                       and n.created_at >= coalesce(
-                               (select backlog_floor from alert_state), 'infinity')
-                       and exists (select from organization_members where org_id = p.org_id)
-                       and (($3 and p.org_id = 1) or p.alert_email is not null or p.alert_webhook is not null)
-                     order by n.created_at
-                     limit $1
-                     for update of n skip locked
-              )
+              where id in (select id from due)
               returning *
+         ), folded as (
+             update notifications o
+                set alerted_at = now()
+               from claimed n join due on due.id = n.id
+              where due.folds
+                and o.issue_id = n.issue_id and o.id > n.id
+                and o.alerted_at is null and o.alert_failed_at is null
+                and o.alert_attempts = 0 and o.alert_next_attempt_at is null
          )
          select p.org_id, n.id, n.kind, n.created_at,
                 i.id as issue_id, p.slug as project_slug,
@@ -152,6 +189,7 @@ pub async fn claim(db: &PgPool, limit: i64, globally_configured: bool) -> AppRes
     .bind(limit.clamp(1, 500))
     .bind((LEASE_MINUTES * 60) as f64)
     .bind(globally_configured)
+    .bind(FLAP_MINUTES as i32)
     .fetch_all(db)
     .await?;
 
@@ -248,7 +286,9 @@ pub async fn dead_lettered(db: &PgPool, org: crate::api::OrgId) -> AppResult<Vec
     Ok(rows)
 }
 
-/// Puts a dead-lettered alert back in the queue with a fresh attempt budget. Channels that
+/// Puts a dead-lettered alert back in the queue with a fresh attempt budget, due now. Setting the
+/// time rather than clearing it keeps the row a retry, which does not wait for the flap window.
+/// Channels that
 /// already succeeded stay marked, so the retry sends only what never arrived. Returns whether
 /// there was a dead-lettered row to reset.
 pub async fn retry(db: &PgPool, org: crate::api::OrgId, id: i64) -> AppResult<bool> {
@@ -256,7 +296,7 @@ pub async fn retry(db: &PgPool, org: crate::api::OrgId, id: i64) -> AppResult<bo
         "update notifications
             set alert_failed_at = null,
                 alert_attempts = 0,
-                alert_next_attempt_at = null,
+                alert_next_attempt_at = now(),
                 alert_lease_until = null
           where id = $1 and project_id in (select id from projects where org_id = $2)
             and alert_failed_at is not null

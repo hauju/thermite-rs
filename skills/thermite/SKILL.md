@@ -90,7 +90,8 @@ Use `pending_triage` to inspect the queue. For assigned triage work, use
 `claim_triage` to lease items, inspect each with `get_issue`, then write
 `post_analysis` before `ack_triage` with the notification ID. If posting
 fails, leave the item unacknowledged. Acknowledgment only completes the queue
-item. Change issue state with `set_issue_status` only when requested. Use
+item. A high `reopened` count means the issue is flapping: look for what
+toggles it. Change issue state with `set_issue_status` only when requested. Use
 `fix_record` to check whether previous fixes held across releases.
 
 ## Set up a project

@@ -357,21 +357,19 @@ pub async fn for_project(
 }
 
 /// The triage state of a page of issues, in one query. An issue with an unacked notification is
-/// `claimed` while the lease on it is live and `queued` otherwise — an expired lease is work that
-/// is available again, not work in hand. Newest notification wins, since a regression re-queues
-/// an issue that was acked before.
+/// `claimed` while any lease on it is live and `queued` otherwise — an expired lease is work that
+/// is available again, not work in hand.
 async fn triage_state(
     db: &PgPool,
     ids: &[i64],
 ) -> AppResult<std::collections::HashMap<i64, String>> {
     let rows: Vec<(i64, String)> = sqlx::query_as(
-        "select distinct on (issue_id)
-                issue_id,
-                case when lease_until > now() then 'claimed' else 'queued' end
+        "select issue_id,
+                case when max(lease_until) > now() then 'claimed' else 'queued' end
            from notifications
           where issue_id = any($1)
             and acked_at is null
-          order by issue_id, id desc",
+          group by issue_id",
     )
     .bind(ids)
     .fetch_all(db)
