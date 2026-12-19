@@ -391,11 +391,32 @@ pub async fn put_repo(
     Ok(Json(set_repo_url(&state.db, org, &slug, &body).await?))
 }
 
-/// Shared with the dashboard's server function.
+/// Whether a URL can be a project's repository.
 ///
 /// Held to http(s) so it can anchor the host check on an analysis's `fix_url`. That also rules out
 /// the `git@host:owner/repo.git` form, which is deliberate: it is a transport, not a link, and
 /// nothing here can turn one into the other reliably.
+///
+/// Credentials in the URL are refused: a clone URL often carries a token, and this one is shown to
+/// every member and handed to every agent.
+pub fn check_repo_url(url: &str) -> AppResult<()> {
+    let parsed = url::Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "repo_url must be an http(s) URL, e.g. https://github.com/owner/repo".into(),
+            )
+        })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(AppError::BadRequest(
+            "repo_url must not contain a username or token".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Shared with the dashboard's server function and the MCP `setup_project` tool.
 pub async fn set_repo_url(
     db: &PgPool,
     org: OrgId,
@@ -404,12 +425,8 @@ pub async fn set_repo_url(
 ) -> AppResult<RepoSettings> {
     let repo_url = normalize(settings.repo_url.as_deref());
 
-    if let Some(url) = &repo_url
-        && !(url.starts_with("https://") || url.starts_with("http://"))
-    {
-        return Err(AppError::BadRequest(
-            "repo_url must be an http(s) URL, e.g. https://github.com/owner/repo".into(),
-        ));
+    if let Some(url) = &repo_url {
+        check_repo_url(url)?;
     }
 
     let updated = sqlx::query("update projects set repo_url = $2 where slug = $1 and org_id = $3")

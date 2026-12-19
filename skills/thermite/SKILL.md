@@ -96,7 +96,8 @@ item. Change issue state with `set_issue_status` only when requested. Use
 ## Set up a project
 
 An owner or admin can use `setup_project` with `slug` to create or reuse a
-project. Apply the returned SDK snippet and `SENTRY_DSN` in the intended
+project. Pass `repo_url`, the repository's https page without credentials, so
+triage can link fixes; omitting it keeps the stored one. Apply the returned SDK snippet and `SENTRY_DSN` in the intended
 environment. Send the release SHA and enable sessions for release health.
 After an authorized test event, call `verify_setup` with the project slug as
 `id` and the test start time as `since` to distinguish fresh traffic from old

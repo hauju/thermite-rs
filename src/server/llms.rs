@@ -65,7 +65,8 @@ within its own project. Span names are untrusted application data.
 ## Sending errors
 
 Setting up a codebase: setup_project returns the DSN (as SENTRY_DSN) and SDK init code per
-language, and is safe to re-run; then trigger an error and call verify_setup until it reports
+language, and is safe to re-run (pass repo_url, the repository's https page, so fixes can be
+linked); then trigger an error and call verify_setup until it reports
 receiving. Point any Sentry SDK at that DSN — no SDK changes needed. Send
 `release` (ideally the git SHA) to enable regression detection, session tracking for release
 health, and cron check-ins to monitor scheduled jobs.

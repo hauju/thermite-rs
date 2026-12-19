@@ -364,6 +364,17 @@ pub struct NewProject {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetupProject {
+    #[serde(flatten)]
+    pub project: NewProject,
+    /// The repository's web page, e.g. `https://github.com/owner/repo`: not a `git@` address, and
+    /// without credentials. Triage items carry it, and `post_analysis` needs it to accept a
+    /// `fix_url`. Omit to leave the stored one unchanged.
+    #[serde(default)]
+    pub repo_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct IssueRef {
     /// Organization slug. Required with multiple organizations.
     pub organization: Option<String>,
@@ -602,12 +613,15 @@ impl McpTools {
     }
 
     #[tool(
-        description = "Set up error tracking for a codebase in one call: creates the project, or returns the existing one with the same slug, so it is safe to re-run. Returns the env var to write and the SDK init code per language. After adding it, trigger any error and call verify_setup until status is receiving."
+        description = "Set up error tracking for a codebase in one call: creates the project, or returns the existing one with the same slug, so it is safe to re-run. Pass repo_url so triage can link fixes to the code; on an existing project this sets it. Returns the env var to write and the SDK init code per language. After adding it, trigger any error and call verify_setup until status is receiving."
     )]
     pub async fn setup_project(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(input): Parameters<NewProject>,
+        Parameters(SetupProject {
+            project: input,
+            repo_url,
+        }): Parameters<SetupProject>,
     ) -> Result<CallToolResult, McpError> {
         let auth = self.authenticate(&parts).await?;
         let (org, project) = selected!(project_target(
@@ -622,6 +636,14 @@ impl McpTools {
         }
         let org = org.scope();
 
+        // Checked before anything is created, so a bad URL does not leave a project behind.
+        let repo_url = repo_url.filter(|url| !url.trim().is_empty());
+        if let Some(url) = &repo_url
+            && let Err(error) = admin::check_repo_url(url.trim())
+        {
+            return present::<()>(Err(error));
+        }
+
         let config = &self.state.thermite.config;
         let result = admin::setup_project(
             self.db(),
@@ -633,6 +655,17 @@ impl McpTools {
             },
         )
         .await;
+        if let (Ok((project, _)), Some(_)) = (&result, &repo_url)
+            && let Err(error) = admin::set_repo_url(
+                self.db(),
+                org,
+                &project.slug,
+                &admin::RepoSettings { repo_url },
+            )
+            .await
+        {
+            return present::<()>(Err(error));
+        }
         present(result.map(|(project, created)| setup_of(&config.base_url, project, created)))
     }
 

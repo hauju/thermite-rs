@@ -1247,7 +1247,7 @@ async fn trace_ingest_is_write_only_and_mcp_reads_the_same_project(pool: PgPool)
 #[sqlx::test]
 async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
     let token = seed_key(&pool).await;
-    let base = serve(pool).await;
+    let base = serve(pool.clone()).await;
     let session = mcp_handshake(&base, &token, "2025-06-18").await;
 
     let call = |id: i64, name: &str, arguments: serde_json::Value| {
@@ -1269,6 +1269,45 @@ async fn mcp_setup_project_is_idempotent_and_verify_waits(pool: PgPool) {
     let again = &again.expect("no payload")["result"]["structuredContent"];
     assert_eq!(again["created"], false);
     assert_eq!(again["env"][0]["value"], first["env"][0]["value"]);
+
+    // Most projects exist before anyone thinks of the repository, so a re-run can add it...
+    let repo = "https://git.example.com/acme/shop";
+    let setup = call(
+        4,
+        "setup_project",
+        serde_json::json!({ "slug": "acme", "repo_url": repo }),
+    );
+    let (_, _, body) = mcp_call(&base, &token, Some(&session), setup).await;
+    assert_eq!(
+        body.expect("no payload")["result"]["structuredContent"]["created"],
+        false
+    );
+    // ...and one that leaves it out does not clear it.
+    let setup = call(5, "setup_project", serde_json::json!({ "slug": "acme" }));
+    mcp_call(&base, &token, Some(&session), setup).await;
+    let stored = || sqlx::query_scalar("SELECT repo_url FROM projects WHERE slug = 'acme'");
+    let url: Option<String> = stored().fetch_one(&pool).await.unwrap();
+    assert_eq!(url.as_deref(), Some(repo));
+
+    // What `git remote get-url` prints is often not a web URL, or carries a token. Neither is
+    // stored, and a refused URL leaves no half-made project behind.
+    for bad in [
+        "git@git.example.com:acme/shop.git",
+        "https://me:secret@git.example.com/acme/shop",
+    ] {
+        let setup = call(
+            6,
+            "setup_project",
+            serde_json::json!({ "slug": "other", "repo_url": bad }),
+        );
+        let (_, _, body) = mcp_call(&base, &token, Some(&session), setup).await;
+        assert_eq!(body.expect("no payload")["result"]["isError"], true);
+    }
+    let projects: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE slug = 'other'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(projects, 0);
 
     let verify = call(3, "verify_setup", serde_json::json!({ "id": "acme" }));
     let (_, _, body) = mcp_call(&base, &token, Some(&session), verify).await;
