@@ -5,6 +5,7 @@
 //! analytics.oxidt.com trust the visitor IP we pass on. Elsewhere neither path exists.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -29,7 +30,7 @@ fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(Duration::from_secs(5))
             .build()
             .expect("reqwest client")
     })
@@ -101,11 +102,59 @@ async fn event(State(relay): State<Relay>, request: Request) -> StatusCode {
     if let Some(agent) = headers.get(header::USER_AGENT) {
         upstream = upstream.header(header::USER_AGENT, agent);
     }
-    match upstream.send().await {
-        Ok(res) => StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-        Err(e) => {
+    deliver(upstream)
+}
+
+/// Sends the event off the request path: an analytics outage is ours to log,
+/// not the visitor's 502. The wait outlasts the stalls of a busy analytics
+/// database, which the client's own timeout would turn into lost events.
+fn deliver(request: reqwest::RequestBuilder) -> StatusCode {
+    tokio::spawn(async move {
+        let sent = request
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .and_then(|res| res.error_for_status());
+        if let Err(e) = sent {
             tracing::warn!("analytics relay failed: {e}");
-            StatusCode::BAD_GATEWAY
         }
+    });
+    StatusCode::ACCEPTED
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::*;
+
+    /// The visitor is answered while analytics stalls, and the event still
+    /// arrives.
+    #[tokio::test]
+    async fn a_stalled_upstream_neither_fails_nor_loses_the_event() {
+        let (release, stalled) = oneshot::channel::<()>();
+        let stalled = std::sync::Arc::new(tokio::sync::Mutex::new(Some(stalled)));
+        let (tx, mut received) = mpsc::unbounded_channel();
+        let upstream = axum::Router::new().route(
+            "/api/track",
+            axum::routing::post(move |body: String| async move {
+                if let Some(stalled) = stalled.lock().await.take() {
+                    let _ = stalled.await;
+                }
+                tx.send(body).unwrap();
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+
+        let request = client()
+            .post(format!("http://{addr}/api/track"))
+            .body("event");
+        assert_eq!(deliver(request), StatusCode::ACCEPTED);
+        assert!(received.try_recv().is_err());
+
+        release.send(()).unwrap();
+        assert_eq!(received.recv().await.as_deref(), Some("event"));
     }
 }
